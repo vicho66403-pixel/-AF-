@@ -1,12 +1,12 @@
 //! Now playing on a phone: the cover, the song, a seek line and big controls in one
-//! column (two on its side), with Up next, Lyrics, Related and Comments in a sheet that
-//! comes up over it. Always dark, as now playing is everywhere.
+//! column (two on its side). Lyrics can take the cover's place; Up next, Related and
+//! Comments come up over the player.
 
-use egui::{Align2, Color32, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Event, Id, PointerButton, Pos2, Rect, Sense, TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use super::super::widgets::{self, galley, named};
 use super::super::{Action, App, NpTab, Page, Repeat, comments, fmt_end, fmt_time, nowplaying, related, shell};
-use crate::model::{Link, Target};
+use crate::model::{Link, Target, Thumb, Track};
 use crate::theme::{self, icon};
 
 const HEADER: f32 = 56.0;
@@ -42,7 +42,6 @@ pub(in super::super) fn body(app: &mut App, ui: &mut Ui, now: f64) {
     }
     widgets::share_glyph(ui, share.center(), 22.0, Color32::WHITE);
     let mut menu_ui = ui.new_child(UiBuilder::new().scope_id(egui::Id::unique("np-phone-menu")).max_rect(menu));
-    // With the lyrics' own rows even over the cover: the sheet they're on covers this button.
     nowplaying::options_menu(app, &mut menu_ui, &heard, !app.no_lyrics(), false);
     let songs_only = app.play_songs && !app.show_video && track.stands_for.is_none();
     if app.look().now_playing.show_video_switch && !app.jam.active() && (track.has_video() || (!songs_only && (app.playing_as().is_some() || app.song_video().is_some()))) {
@@ -56,7 +55,10 @@ pub(in super::super) fn body(app: &mut App, ui: &mut Ui, now: f64) {
     // On its side the cover goes to the left of everything else.
     let sideways = under.width() > under.height();
     // Timed lyrics get their line, where the screen has the height for them and a cover.
-    let sung = if !sideways && video.is_none() && under.height() > SUNG + TITLE + SEEK + CONTROLS + TABS + 200.0 && timed(app, &heard).is_some() { SUNG } else { 0.0 };
+    let preview_room = !sideways && video.is_none() && under.height() > SUNG + TITLE + SEEK + CONTROLS + TABS + 200.0;
+    let preview_shown = preview_room && timed(app, &heard).is_some();
+    let preview_progress = theme::anim_bool_soft(ui.ctx(), "np-phone-sung-space", preview_shown, 0.34);
+    let sung = if preview_room { SUNG * preview_progress } else { 0.0 };
     let rest = sung + TITLE + SEEK + CONTROLS + TABS;
     let (art_room, column) = if sideways {
         let split = under.left() + under.width() * 0.45;
@@ -65,38 +67,62 @@ pub(in super::super) fn body(app: &mut App, ui: &mut Ui, now: f64) {
         let split = (under.bottom() - rest - 8.0).max(under.top() + 120.0);
         (under.with_max_y(split), under.with_min_y(split))
     };
-    let side = (art_room.width() - 2.0 * m).min(art_room.height() - 16.0).max(80.0);
-    if let Some(video) = &video {
-        app.drop_cover_clip(now);
-        let picture = if sideways { art_room.shrink(8.0) } else { art_room.shrink2(vec2(0.0, 8.0)) };
-        // Its own panel beside the video is the sheet's job here.
-        let tab = std::mem::replace(&mut app.np_tab, NpTab::Art);
-        nowplaying::video_stage(app, ui, picture, video);
-        if app.np_tab == NpTab::Art {
-            app.np_tab = tab;
+    let lyrics = app.np_tab == NpTab::Lyrics;
+    let mix = theme::anim_bool_soft(ui.ctx(), "np-phone-inline-lyrics", lyrics, 0.4);
+    let stage_clip = art_room.intersect(ui.clip_rect());
+    let mut stage = ui.new_child(UiBuilder::new().id_salt("np-phone-stage").max_rect(art_room));
+    stage.set_clip_rect(stage_clip);
+    stage.set_opacity(1.0 - mix);
+    let mut release = None;
+    if mix < 1.0 {
+        if let Some(video) = &video {
+            app.mobile.cover_drag = None;
+            app.mobile.cover_slide = None;
+            app.drop_cover_clip(now);
+            if lyrics {
+                stage.disable();
+                stage.set_opacity(1.0 - mix);
+            }
+            let picture = art_room.shrink2(vec2(if sideways { 8.0 } else { 0.0 }, 8.0));
+            // On a phone the video's own side panels are handled by the sheet below.
+            let tab = std::mem::replace(&mut app.np_tab, NpTab::Art);
+            nowplaying::video_stage(app, &mut stage, picture, video);
+            if app.np_tab == NpTab::Art {
+                app.np_tab = tab;
+            }
+        } else {
+            if app.video.take().is_some() {
+                app.video_frame = None;
+                app.glow = None;
+                app.restore_art();
+            }
+            let side = (art_room.width() - 2.0 * m).min(art_room.height() - 16.0).max(1.0);
+            let art = Rect::from_center_size(art_room.center(), Vec2::splat(side));
+            release = cover(app, &mut stage, art, mix, &track, now);
         }
-    } else {
-        if app.video.take().is_some() {
-            app.video_frame = None;
-            app.glow = None;
-            app.restore_art();
+    }
+    if mix > 0.0 {
+        let rect = art_room.shrink2(vec2(m, 8.0)).translate(vec2(0.0, 12.0 * (1.0 - mix)));
+        let mut panel = ui.new_child(UiBuilder::new().id_salt("np-phone-inline-lyrics").max_rect(rect));
+        panel.set_clip_rect(stage_clip.intersect(rect));
+        if !lyrics {
+            panel.disable();
         }
-        let art = Rect::from_center_size(art_room.center(), Vec2::splat(side));
-        let radius = theme::card_radius() + 4.0;
-        widgets::soft_shadow(ui, art.translate(vec2(0.0, 12.0)), radius, 32.0, 0.45);
-        widgets::paint_cover(ui, art, &track.thumbs, radius, 1.0);
-        // The animated cover over the still one, faded in once it's moving.
-        let drawn = (side * ui.ctx().pixels_per_point()) as u32;
-        if let Some((tex, shown)) = nowplaying::cover_clip(app, ui.ctx(), &track, drawn, now) {
-            egui::Image::from_texture(&tex).corner_radius(radius as u8).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui, art);
-        }
+        panel.set_opacity(mix);
+        nowplaying::lyrics_panel(app, &mut panel, rect, now, true);
     }
 
     // Centred in the column when it's beside the cover.
     let top = column.top() + ((column.height() - rest) / 2.0).max(0.0);
     let row = |y: f32, h: f32| Rect::from_min_size(pos2(column.left() + m, y), vec2(column.width() - 2.0 * m, h));
-    if sung > 0.0 {
-        sung_line(app, ui, row(top, sung), &heard);
+    if sung > 0.0 && mix < 1.0 {
+        let rect = row(top, sung);
+        let mut preview = ui.new_child(UiBuilder::new().id_salt("np-phone-sung-line").max_rect(rect));
+        if lyrics {
+            preview.disable();
+        }
+        preview.set_opacity(1.0 - mix);
+        sung_line(app, &mut preview, rect, &heard);
     }
     let top = top + sung;
     title(app, ui, row(top, TITLE), &track, &heard);
@@ -104,6 +130,126 @@ pub(in super::super) fn body(app: &mut App, ui: &mut Ui, now: f64) {
     controls(app, ui, row(top + TITLE + SEEK, CONTROLS));
     tabs(app, ui, row(top + TITLE + SEEK + CONTROLS, TABS));
     sheet(app, ui, area, now);
+    if let Some(release) = release {
+        let generation = app.generation;
+        if release.advance {
+            app.next();
+        }
+        if !theme::anim_off() && release.offset > 0.0 {
+            app.mobile.cover_slide = Some(CoverSlide {
+                started: now,
+                generation: app.generation,
+                offset: release.offset,
+                outgoing: (app.generation != generation).then(|| CoverImage { thumbs: track.thumbs, clip: release.clip }),
+            });
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(super) struct CoverDrag {
+    origin: Pos2,
+    generation: u64,
+    offset: f32,
+}
+
+pub(super) struct CoverSlide {
+    started: f64,
+    generation: u64,
+    offset: f32,
+    outgoing: Option<CoverImage>,
+}
+
+struct CoverImage {
+    thumbs: Vec<Thumb>,
+    clip: Option<(TextureHandle, f32)>,
+}
+
+struct CoverRelease {
+    advance: bool,
+    offset: f32,
+    clip: Option<(TextureHandle, f32)>,
+}
+
+pub(in super::super) fn cover_swipe_id() -> Id {
+    Id::unique("np-phone-cover-swipe")
+}
+
+fn rightward(delta: Vec2) -> bool {
+    delta.x > 0.0 && delta.x >= 1.5 * delta.y.abs()
+}
+
+fn swipe_advances(delta: Vec2, width: f32) -> bool {
+    rightward(delta) && delta.x >= (width * 0.2).clamp(44.0, 88.0)
+}
+
+fn cover(app: &mut App, ui: &mut Ui, art: Rect, mix: f32, track: &Track, now: f64) -> Option<CoverRelease> {
+    let stage = ui.max_rect();
+    let travel = stage.right() - art.left() + 16.0;
+    let duration = f64::from(0.42 * theme::speed());
+    let generation = app.generation;
+    if app.mobile.cover_slide.as_ref().is_some_and(|slide| {
+        slide.generation != generation || now - slide.started >= duration || theme::anim_off()
+    }) {
+        app.mobile.cover_slide = None;
+    }
+    let mut released = None;
+    let mut shift = 0.0;
+    if app.np_tab == NpTab::Art && app.mobile.cover_slide.is_none() && !app.queue.slowdown {
+        let response = ui.interact(stage, cover_swipe_id(), Sense::drag());
+        if response.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            app.mobile.cover_drag = Some(CoverDrag { origin, generation, offset: 0.0 });
+        }
+        if let Some(mut drag) = app.mobile.cover_drag.take().filter(|drag| drag.generation == generation) {
+            if response.dragged_by(PointerButton::Primary) {
+                let delta = response.interact_pointer_pos().map_or(Vec2::ZERO, |pos| pos - drag.origin);
+                drag.offset = if rightward(delta) { delta.x.min(travel) } else { 0.0 };
+                shift = drag.offset;
+                app.mobile.cover_drag = Some(drag);
+            } else {
+                let end = ui.input(|i| i.events.iter().rev().find_map(|event| match event {
+                    Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } => Some(*pos),
+                    _ => None,
+                }));
+                let delta = end.map_or(Vec2::ZERO, |pos| pos - drag.origin);
+                let advance = response.drag_stopped_by(PointerButton::Primary) && swipe_advances(delta, art.width());
+                shift = if advance { delta.x.min(travel) } else { drag.offset };
+                released = Some(advance);
+            }
+        }
+    } else {
+        app.mobile.cover_drag = None;
+    }
+
+    if let Some(slide) = &app.mobile.cover_slide {
+        let progress = theme::ease_out(((now - slide.started) / duration) as f32);
+        if let Some(outgoing) = &slide.outgoing {
+            let dx = egui::lerp(slide.offset..=travel, progress);
+            paint_art(ui, art.translate(vec2(dx, 0.0)), &outgoing.thumbs, outgoing.clip.as_ref(), art.width());
+            shift = dx - travel;
+        } else {
+            shift = egui::lerp(slide.offset..=0.0, progress);
+        }
+        ui.ctx().request_repaint();
+    }
+    let px = (art.width() * ui.ctx().pixels_per_point()) as u32;
+    let clip = nowplaying::cover_clip(app, ui.ctx(), track, px, now);
+    let shown = Rect::from_center_size(art.center() + vec2(shift, 0.0), art.size() * (1.0 - 0.04 * mix));
+    paint_art(ui, shown, &track.thumbs, clip.as_ref(), art.width());
+
+    released.map(|advance| CoverRelease { advance, offset: shift, clip })
+}
+
+fn paint_art(ui: &Ui, art: Rect, thumbs: &[Thumb], clip: Option<&(TextureHandle, f32)>, width: f32) {
+    let radius = theme::card_radius() + 4.0;
+    widgets::soft_shadow(ui, art.translate(vec2(0.0, 12.0)), radius, 32.0, 0.45);
+    let px = (width * ui.ctx().pixels_per_point()) as u32;
+    widgets::paint_cover_px(ui, art, thumbs, radius, 1.0, px);
+    if let Some((tex, shown)) = clip {
+        egui::Image::from_texture(tex).corner_radius(radius as u8).tint(Color32::WHITE.gamma_multiply(*shown)).paint_at(ui, art);
+    }
 }
 
 /// `heard`'s lyrics, if they're in and timed.
@@ -296,7 +442,7 @@ fn controls(app: &mut App, ui: &mut Ui, r: Rect) {
     let play = Rect::from_center_size(c, Vec2::splat(PLAY));
     let label = if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") };
     let resp = named(ui.interact(play, ui.scope_id().with("np-phone-play"), Sense::click()), label);
-    let shrink = if resp.is_pointer_button_down_on() { 0.93 } else { 1.0 };
+    let shrink = 1.0 - 0.07 * theme::anim_bool_soft(ui.ctx(), resp.id.with("press"), resp.is_pointer_button_down_on(), 0.18);
     let face = Rect::from_center_size(c, Vec2::splat(PLAY * shrink));
     let fill = if theme::af::ACTIVE { theme::af::SIGNAL } else { Color32::WHITE };
     ui.painter().circle_filled(face.center(), face.width() * 0.5, fill);
@@ -319,14 +465,17 @@ fn tab_row(app: &App, ui: &mut Ui, r: Rect, salt: &str, picked: NpTab) -> Option
     let mut tapped = None;
     for (i, (tab, label)) in all.into_iter().enumerate() {
         let slot = Rect::from_min_size(pos2(r.left() + w * i as f32, r.top()), vec2(w, r.height()));
-        let off = tab == NpTab::Lyrics && app.no_lyrics();
-        let resp = named(ui.interact(slot, ui.scope_id().with((salt, i)), Sense::click()), label);
         let on = tab == picked;
-        let color = if off { DIM.gamma_multiply(0.45) } else if on { Color32::WHITE } else { DIM };
+        let off = !on && tab == NpTab::Lyrics && app.no_lyrics();
+        let resp = named(ui.interact(slot, ui.scope_id().with((salt, i)), Sense::click()), label);
+        let selected = theme::anim_bool_soft(ui.ctx(), resp.id.with("selected"), on, 0.28);
+        let color = if off { DIM.gamma_multiply(0.45) } else { theme::lerp_color(DIM, Color32::WHITE, selected) };
         let text = galley(ui, label, theme::semibold(14.0), color, w - 4.0);
         let at = slot.center() - text.size() / 2.0;
-        if on {
-            ui.painter().hline(egui::Rangef::new(at.x, at.x + text.size().x), at.y + text.size().y + 6.0, egui::Stroke::new(2.0, Color32::WHITE));
+        if selected > 0.0 {
+            let half = text.size().x * 0.5 * selected;
+            let center = slot.center().x;
+            ui.painter().hline(egui::Rangef::new(center - half, center + half), at.y + text.size().y + 6.0, egui::Stroke::new(2.0, Color32::WHITE.gamma_multiply(selected)));
         }
         ui.painter().galley(at, text, color);
         if resp.clicked() && !off {
@@ -337,8 +486,9 @@ fn tab_row(app: &App, ui: &mut Ui, r: Rect, salt: &str, picked: NpTab) -> Option
 }
 
 fn tabs(app: &mut App, ui: &mut Ui, r: Rect) {
-    if let Some(tab) = tab_row(app, ui, r, "np-phone-tab", NpTab::Art) {
-        app.np_tab = tab;
+    let picked = if app.np_tab == NpTab::Lyrics { NpTab::Lyrics } else { NpTab::Art };
+    if let Some(tab) = tab_row(app, ui, r, "np-phone-tab", picked) {
+        app.np_tab = if tab == picked { NpTab::Art } else { tab };
         app.mobile.sheet_tall = false;
     }
 }
@@ -347,12 +497,7 @@ fn tabs(app: &mut App, ui: &mut Ui, r: Rect) {
 /// handle drags it taller, back, or away; a tap above it closes it.
 fn sheet(app: &mut App, ui: &mut Ui, area: Rect, now: f64) {
     let ctx = ui.ctx().clone();
-    let open = app.np_tab != NpTab::Art;
-    // Lyrics are for reading: their sheet comes up nearly full, and can be dragged lower.
-    if app.np_tab == NpTab::Lyrics && (!app.mobile.sheet_open || app.mobile.last_panel != NpTab::Lyrics) {
-        app.mobile.sheet_tall = true;
-    }
-    app.mobile.sheet_open = open;
+    let open = matches!(app.np_tab, NpTab::UpNext | NpTab::Related | NpTab::Comments);
     if open {
         app.mobile.last_panel = app.np_tab;
     }
@@ -425,7 +570,6 @@ fn sheet(app: &mut App, ui: &mut Ui, area: Rect, now: f64) {
     let mut child = ui.new_child(UiBuilder::new().scope_id(egui::Id::unique(("np-sheet-body", showing as u8))).max_rect(inner));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
     match showing {
-        NpTab::Lyrics => nowplaying::lyrics_panel(app, &mut child, inner, now, true),
         NpTab::Related => related::panel(app, &mut child, now),
         NpTab::Comments => comments::panel(app, &mut child),
         _ => shell::queue_list(app, &mut child, "np-phone"),
@@ -436,6 +580,14 @@ fn sheet(app: &mut App, ui: &mut Ui, area: Rect, now: f64) {
 mod tests {
     use super::*;
     use crate::lyrics::{Line, Part};
+
+    #[test]
+    fn cover_swipe_advances_only_far_enough_to_the_right() {
+        assert!(swipe_advances(vec2(80.0, 10.0), 320.0));
+        assert!(!swipe_advances(vec2(-80.0, 10.0), 320.0));
+        assert!(!swipe_advances(vec2(80.0, 70.0), 320.0));
+        assert!(!swipe_advances(vec2(40.0, 0.0), 320.0));
+    }
 
     #[test]
     fn a_line_fills_by_its_words_or_over_its_time() {

@@ -30,10 +30,10 @@ pub(super) struct Mobile {
     np_was_open: bool,
     /// Now playing's sheet has been dragged up to nearly the whole screen.
     sheet_tall: bool,
-    /// The sheet was open last frame.
-    sheet_open: bool,
     /// The panel the sheet showed last, still on it while it slides away.
     last_panel: NpTab,
+    cover_drag: Option<player::CoverDrag>,
+    cover_slide: Option<player::CoverSlide>,
 }
 
 /// The keyboard takes at least this share of the screen's height; the system's own bar
@@ -108,9 +108,11 @@ pub(super) fn shell(app: &mut App, ui: &mut Ui, over_np: Option<egui::LayerId>, 
     if !std::mem::replace(&mut app.mobile.full_volume, true) && std::env::var_os("YTM_MUTE").is_none() {
         app.audio.set_volume(1.0);
     }
-    // It opens on the cover: the panel the desktop keeps beside it is a sheet here.
+    // The phone player opens on the cover.
     if app.np_open && !app.mobile.np_was_open {
         app.np_tab = NpTab::Art;
+        app.mobile.cover_drag = None;
+        app.mobile.cover_slide = None;
     }
     app.mobile.np_was_open = app.np_open;
     let accent = app.accent_color();

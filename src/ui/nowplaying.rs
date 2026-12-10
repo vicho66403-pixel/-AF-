@@ -100,7 +100,9 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             // lyrics, the seek line or the window. After `body`, so those drags are known.
             // On a phone with its sheet up, a swipe down is the sheet's.
             if t >= 1.0 && !(phone && app.np_tab != NpTab::Art) {
-                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id));
+                let cover = super::mobile::player::cover_swipe_id();
+                let under = if phone && ctx.is_being_dragged(cover) { cover } else { sheet_id };
+                super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(under));
             }
         });
 }
