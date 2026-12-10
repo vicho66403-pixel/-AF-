@@ -238,9 +238,42 @@ pub fn describe(e: &anyhow::Error) -> String {
     }
 }
 
+/// Stands where the TLS stream is on other platforms; never made.
+#[cfg(target_os = "android")]
+struct NoTls(TcpStream);
+
+#[cfg(target_os = "android")]
+impl NoTls {
+    fn get_ref(&self) -> &TcpStream {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Read for NoTls {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Write for NoTls {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// Cast's control channel to a speaker.
 struct Channel {
+    #[cfg(not(target_os = "android"))]
     tls: native_tls::TlsStream<TcpStream>,
+    /// No TLS library for the speakers' own certificates on Android yet: `open` fails.
+    #[cfg(target_os = "android")]
+    tls: NoTls,
     /// Bytes read but not yet a whole message.
     pending: Vec<u8>,
     next_id: u64,
@@ -248,6 +281,12 @@ struct Channel {
 }
 
 impl Channel {
+    #[cfg(target_os = "android")]
+    fn open(_: SocketAddr) -> anyhow::Result<Self> {
+        Err(anyhow!("casting isn't available on Android yet"))
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn open(addr: SocketAddr) -> anyhow::Result<Self> {
         let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).context("connecting")?;
         tcp.set_read_timeout(Some(TIMEOUT))?;

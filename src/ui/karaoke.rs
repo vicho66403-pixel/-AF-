@@ -273,6 +273,28 @@ fn ladder(table: &[[f32; 2]], dist: usize) -> (f32, f32) {
     table.get(dist.saturating_sub(1)).or(table.last()).map_or((1.0, 0.0), |e| (e[0], e[1]))
 }
 
+/// A theme's steps for the lines around the sung one, [opacity, blur], without the blur:
+/// every theme shows its lyrics sharp, which reads better, above all on a phone.
+fn sharp(steps: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    steps.iter().map(|&[opacity, _]| [opacity, 0.0]).collect()
+}
+
+/// The least opacity of a line around the sung one, and of its unsung words, where they
+/// are to be read.
+const READABLE_LINE: f32 = 0.8;
+const READABLE_UNSUNG: f32 = 0.65;
+
+/// `sharp`, no fainter than reads well where that's asked for.
+fn legible(table: &[[f32; 2]], readable: bool) -> Vec<[f32; 2]> {
+    let mut steps = sharp(table);
+    if readable {
+        for step in &mut steps {
+            step[0] = step[0].max(READABLE_LINE);
+        }
+    }
+    steps
+}
+
 impl Cfg {
     /// The most a line is scaled up: while sung, or under a theme's hover scale.
     fn max_scale(&self) -> f32 {
@@ -338,7 +360,7 @@ impl Cfg {
             rem,
             active: ink.unwrap_or_else(|| theme::with_alpha(crate::preset::paint(&s.sung_color, accent), s.active_alpha)),
             ink,
-            dim_alpha: s.dim_alpha,
+            dim_alpha: if own.readable { s.dim_alpha.max(READABLE_UNSUNG) } else { s.dim_alpha },
             glow: ink.unwrap_or_else(|| crate::preset::paint(&s.glow_color, accent)),
             glow_rem: s.glow_rem,
             scale: s.rest_scale,
@@ -363,11 +385,11 @@ impl Cfg {
             reveal_dim: s.reveal_dim_alpha,
             line_fade: s.line_fade_secs.max(0.01) as f64,
             sung_fade: s.sung_fade,
-            past: s.past.clone(),
-            upcoming: s.upcoming.clone(),
-            past_lines: if s.past_line_synced.is_empty() { s.past.clone() } else { s.past_line_synced.clone() },
-            upcoming_lines: if s.upcoming_line_synced.is_empty() { s.upcoming.clone() } else { s.upcoming_line_synced.clone() },
-            past_dim: s.past_dim_alpha,
+            past: legible(&s.past, own.readable),
+            upcoming: legible(&s.upcoming, own.readable),
+            past_lines: legible(if s.past_line_synced.is_empty() { &s.past } else { &s.past_line_synced }, own.readable),
+            upcoming_lines: legible(if s.upcoming_line_synced.is_empty() { &s.upcoming } else { &s.upcoming_line_synced }, own.readable),
+            past_dim: if own.readable { s.past_dim_alpha.map(|a| a.max(READABLE_UNSUNG)) } else { s.past_dim_alpha },
             past_color: ink.or_else(|| colour(&s.past_color)),
             opacity_t: s.opacity_transition,
             blur_t: s.blur_transition,
@@ -467,7 +489,7 @@ impl Cfg {
             panel_reveal: s.panel_reveal,
             bg_lit: s.background_lit_alpha,
             exit_by_side: s.line_exit_by_side,
-            blur_from: s.active_blur_from,
+            blur_from: None,
             marker_alt: s.marker_colors_alt.iter().map(|c| crate::preset::paint(c, accent)).collect(),
             saturate_far: s.rest_saturate_far,
             shadow_blur: s.word_shadow_blur,
@@ -1205,10 +1227,6 @@ pub struct View {
     coast: f32,
     /// Reader scrolling was on last frame: when it ends, scroll back to the current line.
     was_user: bool,
-    /// A line's copy menu was open last frame, and the frame before: the view holds still
-    /// under it, then goes back to the current line.
-    menu_open: bool,
-    menu_held: bool,
     deco_born: HashMap<u64, f64>,
     glow: Glow,
     /// The look as last resolved, and what it was resolved from: it's only built again
@@ -1234,6 +1252,7 @@ struct CfgKey {
     line_padding: Option<u32>,
     ink: Option<Color32>,
     active_row: bool,
+    readable: bool,
     weight: Option<Weight>,
     centered: bool,
     fullscreen: bool,
@@ -1263,10 +1282,10 @@ pub struct Frame<'a> {
     pub glass_chip: Option<[f32; 3]>,
     /// "Quick line changes": lines scroll the extension's own way, not the theme's.
     pub quick_scroll: bool,
+    /// A tap can jump to the start of a timed line.
+    pub seekable: bool,
     /// The mini card's look: neighbor lines are dimmed and softly blurred, still readable.
     pub soft: bool,
-    /// A right-click on a line offers to copy it or the whole lyrics.
-    pub copy_menu: bool,
 }
 
 /// Settings › Lyrics over the theme's own look.
@@ -1291,11 +1310,14 @@ pub struct Own {
     pub follow: bool,
     /// Light only the row being sung, with its words filling as they are sung (the pill).
     pub active_row: bool,
+    /// Keep the lines around the sung one easy to read, however faint the theme has them
+    /// (a phone's sheet).
+    pub readable: bool,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false }
+        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, readable: false }
     }
 }
 
@@ -1307,35 +1329,6 @@ pub struct Out {
     pub user_scrolling: bool,
     /// The line being sung's block height, for a one-line mini viewport.
     pub active_h: f32,
-    /// Something was copied from a line's right-click menu.
-    pub copied: Option<Copied>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Copied {
-    Line,
-    Lyrics,
-}
-
-/// A lyric line's right-click menu: copy the line, or all the lyrics, as plain text
-/// without times. A translation or romanization under the line isn't copied.
-pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Copied> {
-    let mut copied = None;
-    super::widgets::context_popup(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        super::widgets::menu_body(ui, crate::preset::active().app.menu_look.min_px);
-        let line = lyrics.lines.get(li).filter(|l| !l.instrumental).map(crate::lyrics::line_words).filter(|w| !w.is_empty());
-        if let Some(line) = line
-            && super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyric-line"))
-        {
-            ui.ctx().copy_text(line);
-            copied = Some(Copied::Line);
-        }
-        if super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyrics")) {
-            ui.ctx().copy_text(crate::lyrics::copy_text(lyrics));
-            copied = Some(Copied::Lyrics);
-        }
-    });
-    copied
 }
 
 impl View {
@@ -1387,6 +1380,7 @@ impl View {
             line_padding: f.own.padding.map(f32::to_bits),
             ink: f.own.ink,
             active_row: f.own.active_row,
+            readable: f.own.readable,
             weight: f.own.weight,
             centered: f.centered,
             fullscreen: f.fullscreen,
@@ -1477,9 +1471,6 @@ impl View {
         // Leaving reader scrolling (the button, or the timeout) returns to the current line now.
         let mut new_lyric = jumped || (self.was_user && !user);
         self.was_user = user;
-        let held = self.menu_open;
-        new_lyric |= self.menu_held && !held;
-        self.menu_held = held;
         for i in 0..lines_n {
             let b = &layout.blocks[i];
             let next = layout.blocks.get(i + 1).filter(|n| n.line.is_some()).map_or(f64::INFINITY, |n| n.start);
@@ -1501,32 +1492,28 @@ impl View {
         // How far down its line the singing is: the latest sung word's row, or for a
         // line-synced line, as far as its time has gone.
         let line_h = cfg.line_h();
-        let row_y = |i: usize, time: f64| -> Option<f32> {
+        let row_y = |i: usize| -> Option<f32> {
             let b = &layout.blocks[i];
-            if time < b.start {
+            if scroll_time < b.start {
                 return None;
             }
             let mut timed = b.words.iter().filter(|w| !w.line_synced && !w.bg).peekable();
             Some(if timed.peek().is_none() {
-                // At its end a line-synced line is on its last row, not one past it.
-                (b.height * ((time - b.start) / b.dur.max(0.001)).clamp(0.0, 1.0) as f32).min((b.height - line_h).max(0.0))
+                b.height * ((scroll_time - b.start) / b.dur.max(0.001)).clamp(0.0, 1.0) as f32
             } else {
-                timed.filter(|w| w.start <= time).map(|w| w.pos.y).fold(0.0, f32::max)
+                timed.filter(|w| w.start <= scroll_time).map(|w| w.pos.y).fold(0.0, f32::max)
             })
         };
         // A line taller than the view pages down with the singing.
         let sung_y = |i: usize| -> Option<f32> {
             let b = &layout.blocks[i];
-            if b.height <= view_h { None } else { row_y(i, scroll_time) }
+            if b.height <= view_h { None } else { row_y(i) }
         };
-        // The pill's one-row window moves on to a row once it is lit, not ahead of the
-        // highlight, so the row still being sung isn't scrolled out of it.
-        let follow_y = |i: usize| row_y(i, t).unwrap_or(0.0);
         // The pill follows the sung row so the active part stays in the middle of its
         // one-line window; the bigger views keep the whole line centred.
         let follow_line = if f.own.follow { active.iter().copied().rev().find(|&i| layout.blocks[i].start <= scroll_time) } else { None };
         let page = if let Some(i) = follow_line {
-            Some((i, (follow_y(i) / line_h) as i32))
+            row_y(i).map(|y| (i, (y / line_h) as i32))
         } else {
             active.last().and_then(|&i| sung_y(i).map(|y| (i, (y / line_h) as i32)))
         };
@@ -1548,7 +1535,7 @@ impl View {
             self.coast = 0.0;
             self.user_until = 0.0;
             self.last_scroll = active.clone();
-        } else if !user && !held && (new_lyric || !self.scroll_set) && lines_n > 0 {
+        } else if !user && (new_lyric || !self.scroll_set) && lines_n > 0 {
             if active.is_empty() {
                 active.push(0);
             }
@@ -1580,7 +1567,7 @@ impl View {
             }
             let top = if let Some(i) = follow_line {
                 // The pill: keep the row being sung in the middle as the line rolls on.
-                pos(i) + follow_y(i) + line_h * 0.5 - offset
+                row_y(i).map_or(centre - offset, |y| pos(i) + y + line_h * 0.5 - offset)
             } else if f.soft && credits_focused && let Some(c) = credits {
                 // The mini card opens its band to the credits once the song is sung: centre them.
                 pos(c) + h(c) / 2.0 - offset
@@ -1656,8 +1643,6 @@ impl View {
         let atlas = ctx.fonts(|fv| fv.font_image_size());
         let ppp = ctx.pixels_per_point();
         let mut seek = None;
-        let mut copied = None;
-        let mut menu_open = false;
         let first_active = active.first().copied().filter(|_| active_real);
         // The latest line being sung: `active` runs ahead of the song for scrolling.
         let last_sung_now = (0..lines_n).rev().find(|&k| self.states[k].selected && t >= layout.blocks[k].start);
@@ -1751,9 +1736,7 @@ impl View {
             // Whole-line opacity and blur by state, as the themes' `.blyrics--active` rules.
             let on = sung_now;
             if on {
-                // The pill's one-line window shows the row being sung, not the whole
-                // block: a line that wraps scrolls through it row by row.
-                active_h = if f.own.follow { b.height.min(line_h) } else { b.height };
+                active_h = b.height;
             }
             let (past_t, up_t) = if richsync { (&cfg.past, &cfg.upcoming) } else { (&cfg.past_lines, &cfg.upcoming_lines) };
             let is_past = match first_active {
@@ -2067,10 +2050,9 @@ impl View {
                             DecoBody::Text(text, font) => {
                                 let g = ctx.fonts_mut(|fv| deco_galley(fv, text.clone(), font.clone(), d.wrap, b.align));
                                 let pad = if d.roman { vec2(cfg.deco_rem() * 0.75 + 1.0, cfg.deco_rem() * 0.25 + 1.0) } else { Vec2::ZERO };
-                                // `--blyrics-translated-color`, in the mini card's own ink (black on a
-                                // light card). Drawn through the line's transform at the one laid-out size.
-                                let ink = cfg.ink.unwrap_or(Color32::WHITE);
-                                paint_galley(&painter, &g, d.rect.min + pad, &dxf, theme::with_alpha(ink, DECO_ALPHA * a), atlas);
+                                // `--blyrics-translated-color`. Drawn through the line's transform
+                                // at the one laid-out size.
+                                paint_galley(&painter, &g, d.rect.min + pad, &dxf, theme::with_alpha(Color32::WHITE, DECO_ALPHA * a), atlas);
                             }
                         }
                     }
@@ -2080,14 +2062,10 @@ impl View {
 
             // Click a line to seek to it (the extension seeks to the line's time).
             let hit = block_rect.intersect(rect);
-            if hit.is_positive() {
+            if f.seekable && hit.is_positive() {
                 let resp = ui.interact(hit, ui.scope_id().with(("lyr-line", f.key, i)), egui::Sense::click());
                 if resp.clicked() && f.lyrics.sync != Sync::None {
                     seek = Some(f.lyrics.lines[li].start as f64 / 1000.0);
-                }
-                if f.copy_menu {
-                    copied = copy_menu(&resp, f.lyrics, li).or(copied);
-                    menu_open |= egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2103,8 +2081,7 @@ impl View {
         // the lit text they belong to by inserting at the recorded positions.
         self.glow.finish(&ctx, &painter, glow_work, atlas, ppp);
         fade_edges(&ctx, painter.layer_id(), first_shape, rect, cfg.size);
-        self.menu_open = menu_open;
-        Out { seek, animating, user_scrolling: user, active_h, copied }
+        Out { seek, animating, user_scrolling: user, active_h }
     }
 
     fn relayout(&mut self, ui: &mut egui::Ui, cfg: &Cfg, f: &Frame, key: u64, rect: Rect) {
@@ -3888,7 +3865,7 @@ mod tests {
             let mut animating = false;
             let mut out = ctx.run_ui(input, |ui| {
                 let n = lyrics.lines.len();
-                let f = Frame { lyrics: &lyrics, key: 1, roman: (0..n).map(|_| None).collect(), trans: vec![None; n], t, playing, now, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0)), style, accent: Color32::RED, centered: false, own: Own::default(), fullscreen: false, glass_chip: None, quick_scroll: false, soft: false, copy_menu: false };
+                let f = Frame { lyrics: &lyrics, key: 1, roman: (0..n).map(|_| None).collect(), trans: vec![None; n], t, playing, now, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0)), style, accent: Color32::RED, centered: false, own: Own::default(), fullscreen: false, glass_chip: None, quick_scroll: false, seekable: true, soft: false };
                 animating = view.show(ui, f).animating;
             });
             out.textures_delta.clear();
@@ -3928,103 +3905,49 @@ mod tests {
         let touch = |phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
         let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         // One frame, paused at the start; returns where it'd seek.
-        let mut frame = |view: &mut View, events: Vec<Event>| {
+        let mut frame = |view: &mut View, events: Vec<Event>, seekable: bool| {
             let input = egui::RawInput { time: Some(now), predicted_dt: 1.0 / 60.0, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
             now += 1.0 / 60.0;
             let mut seek = None;
             let mut out = ctx.run_ui(input, |ui| {
                 let n = lyrics.lines.len();
-                let f = Frame { lyrics: &lyrics, key: 1, roman: (0..n).map(|_| None).collect(), trans: vec![None; n], t: 0.5, playing: false, now, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0)), style, accent: Color32::RED, centered: false, own: Own::default(), fullscreen: false, glass_chip: None, quick_scroll: false, soft: false, copy_menu: false };
+                let f = Frame { lyrics: &lyrics, key: 1, roman: (0..n).map(|_| None).collect(), trans: vec![None; n], t: 0.5, playing: false, now, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0)), style, accent: Color32::RED, centered: false, own: Own::default(), fullscreen: false, glass_chip: None, quick_scroll: false, seekable, soft: false };
                 seek = view.show(ui, f).seek;
             });
             out.textures_delta.clear();
             seek
         };
         // A touch first, so it knows there's a touch screen.
-        frame(&mut view, vec![touch(TouchPhase::Start, pos2(700.0, 550.0)), touch(TouchPhase::End, pos2(700.0, 550.0))]);
-        frame(&mut view, vec![]);
+        frame(&mut view, vec![touch(TouchPhase::Start, pos2(700.0, 550.0)), touch(TouchPhase::End, pos2(700.0, 550.0))], false);
+        frame(&mut view, vec![], false);
         let top = view.scroll_top;
         // Up 200 points, quickly, and let go.
         let mut at = pos2(300.0, 400.0);
-        frame(&mut view, vec![touch(TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)]);
+        frame(&mut view, vec![touch(TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)], false);
         for _ in 0..10 {
             at.y -= 20.0;
-            frame(&mut view, vec![touch(TouchPhase::Move, at), Event::PointerMoved(at)]);
+            frame(&mut view, vec![touch(TouchPhase::Move, at), Event::PointerMoved(at)], false);
         }
         let dragged = view.scroll_top - top;
         assert!((150.0..=210.0).contains(&dragged), "dragged {dragged}");
-        frame(&mut view, vec![press(at, false), touch(TouchPhase::End, at), Event::PointerGone]);
+        frame(&mut view, vec![press(at, false), touch(TouchPhase::End, at), Event::PointerGone], false);
         let let_go = view.scroll_top;
         for _ in 0..10 {
-            frame(&mut view, vec![]);
+            frame(&mut view, vec![], false);
         }
         assert!(view.scroll_top > let_go + 10.0, "didn't coast: {let_go} → {}", view.scroll_top);
         for _ in 0..120 {
-            frame(&mut view, vec![]);
+            frame(&mut view, vec![], false);
         }
         assert_eq!(view.coast, 0.0, "still coasting");
-        // A tap on a line on screen jumps there.
+        // The same tap reads the line in Slowdown and jumps there in Now playing.
         let tap = pos2(100.0, 250.0);
-        frame(&mut view, vec![touch(TouchPhase::Start, tap), Event::PointerMoved(tap), press(tap, true)]);
-        let seek = frame(&mut view, vec![press(tap, false), touch(TouchPhase::End, tap)]);
-        assert!(seek.is_some(), "a tap didn't seek");
-    }
-
-    /// A right-click on a line opens its menu: Copy line copies the line clicked (the one a
-    /// left-click there seeks to), Copy lyrics all of them, a line each, without times.
-    #[test]
-    fn a_right_click_copies_the_line_or_the_lyrics() {
-        use egui::{Event, Modifiers, PointerButton};
-        let ctx = shot_ctx();
-        let lines: Vec<Line> = (0..30).map(|i| Line { start: i * 4000, dur: 3900, text: format!("line {i}"), ..Default::default() }).collect();
-        let lyrics = Lyrics { lines, sync: Sync::Line, provider: crate::lyrics::Provider::BLyricsRich, language: None, songwriters: vec![], unison: None };
-        let style: &'static LyricStyle = Box::leak(Box::new(LyricStyle::default()));
-        let mut view = View::default();
-        let mut now = 100.0;
-        let click = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
-        // One frame, paused at the start: where it'd seek, what was copied and its text.
-        let mut frame = |view: &mut View, events: Vec<Event>| {
-            let input = egui::RawInput { time: Some(now), predicted_dt: 1.0 / 60.0, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
-            now += 1.0 / 60.0;
-            let (mut seek, mut copied) = (None, None);
-            let mut out = ctx.run_ui(input, |ui| {
-                let n = lyrics.lines.len();
-                let f = Frame { lyrics: &lyrics, key: 1, roman: (0..n).map(|_| None).collect(), trans: vec![None; n], t: 0.5, playing: false, now, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0)), style, accent: Color32::RED, centered: false, own: Own::default(), fullscreen: false, glass_chip: None, quick_scroll: false, soft: false, copy_menu: true };
-                let out = view.show(ui, f);
-                (seek, copied) = (out.seek, out.copied);
-            });
-            out.textures_delta.clear();
-            let text = out.platform_output.commands.into_iter().find_map(|c| match c {
-                egui::OutputCommand::CopyText(t) => Some(t),
-                _ => None,
-            });
-            (seek, copied, text)
-        };
-        for _ in 0..30 {
-            frame(&mut view, vec![]);
+        for seekable in [false, true] {
+            frame(&mut view, vec![], seekable);
+            frame(&mut view, vec![touch(TouchPhase::Start, tap), Event::PointerMoved(tap), press(tap, true)], seekable);
+            let seek = frame(&mut view, vec![press(tap, false), touch(TouchPhase::End, tap)], seekable);
+            assert_eq!(seek.is_some(), seekable);
         }
-        let at = pos2(100.0, 250.0);
-        let mut press = |view: &mut View, at: Pos2, button| {
-            frame(view, vec![Event::PointerMoved(at), click(at, button, true)]);
-            let r = frame(view, vec![click(at, button, false)]);
-            for _ in 0..5 {
-                frame(view, vec![]);
-            }
-            r
-        };
-        let Some(s) = press(&mut view, at, PointerButton::Primary).0 else { panic!("a click didn't seek") };
-        let clicked = format!("line {}", (s / 4.0).round());
-        // The menu opens at the pointer: its first row is Copy line, the second Copy lyrics.
-        let (seek, copied, _) = press(&mut view, at, PointerButton::Secondary);
-        assert_eq!((seek, copied), (None, None), "a right-click seeks or copies by itself");
-        let (_, copied, text) = press(&mut view, at + vec2(40.0, 20.0), PointerButton::Primary);
-        assert_eq!(copied, Some(Copied::Line));
-        assert_eq!(text.as_deref(), Some(clicked.as_str()));
-        press(&mut view, at, PointerButton::Secondary);
-        let (_, copied, text) = press(&mut view, at + vec2(40.0, 50.0), PointerButton::Primary);
-        assert_eq!(copied, Some(Copied::Lyrics));
-        let all = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        assert_eq!(text.as_deref(), Some(all.as_str()));
     }
 
     /// The app's fonts in a headless egui, for the pictures below.

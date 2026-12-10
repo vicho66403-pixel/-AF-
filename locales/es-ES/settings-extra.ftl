@@ -19,3 +19,10 @@ extra-shortcuts-blocked = El sistema no permitió configurar los atajos de ytm-r
 extra-unavailable-here = No disponible aquí
 extra-shortcut-app-conflict = Puede que otra aplicación lo use
 extra-reset = Restablecer
+
+settings-song-wallpaper = Fondo al reproducir
+settings-song-wallpaper-desc = Usa los colores de la portada como fondo del teléfono mientras escuchas música.
+settings-song-wallpaper-apply = Activar
+settings-rest-photo = Foto en pausa
+settings-rest-photo-desc = Muestra esta foto cuando pauses o cierres el reproductor.
+settings-rest-photo-pick = Elegir foto

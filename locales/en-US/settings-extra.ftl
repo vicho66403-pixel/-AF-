@@ -19,5 +19,10 @@ extra-shortcuts-blocked = The system wouldn't let ytm-rs set up shortcuts.
 extra-unavailable-here = Not available here
 extra-shortcut-app-conflict = Another app may be using this
 extra-reset = Reset
-extra-shortcut-clear = Clear
-extra-shortcuts-on = Use system-wide shortcuts
+
+settings-song-wallpaper = Song wallpaper
+settings-song-wallpaper-desc = Use the cover colors on your phone while music plays.
+settings-song-wallpaper-apply = Activate
+settings-rest-photo = Photo when paused
+settings-rest-photo-desc = Show this photo between songs or when you pause playback.
+settings-rest-photo-pick = Choose photo

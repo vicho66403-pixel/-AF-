@@ -1,0 +1,21 @@
+<resources>
+    <string name="widget_name">Air Frecuency · Reprodutor</string>
+    <string name="widget_description">Capa, letra sincronizada e controles de reprodução</string>
+    <string name="widget_open">Abrir o reprodutor</string>
+    <string name="widget_previous">Faixa anterior</string>
+    <string name="widget_play">Reproduzir</string>
+    <string name="widget_pause">Pausar</string>
+    <string name="widget_next">Próxima faixa</string>
+    <string name="widget_save">Salvar nas músicas marcadas</string>
+    <string name="widget_saved">Música já marcada</string>
+    <string name="widget_sign_in">Abrir o reprodutor para entrar</string>
+    <string name="widget_idle">Toque uma música</string>
+    <string name="widget_loading">Buscando letra…</string>
+    <string name="widget_no_sync">Sem letra sincronizada</string>
+    <string name="widget_break">♪</string>
+    <string name="wallpaper_name">Cores da música</string>
+    <string name="wallpaper_desc">Um fundo que acompanha as cores da capa.</string>
+    <string name="wallpaper_photo_saved">Foto salva</string>
+    <string name="wallpaper_photo_error">Não foi possível abrir a foto</string>
+    <string name="wallpaper_picker_error">Seletor de fundo indisponível</string>
+</resources>

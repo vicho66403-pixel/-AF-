@@ -23,6 +23,8 @@ use crate::lyrics::{LyricsSet, Provider};
 use crate::model::Track;
 use crate::stream::Shared;
 
+pub(crate) mod groups;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     path: PathBuf,
@@ -161,6 +163,7 @@ impl FileFormat {
 /// folder-per-list one, `file_lyrics` the lyrics-in-the-file one, `format` and `opus_only`
 /// the format ones.
 pub fn init(data_dir: &Path, folder: &str, per_list: bool, file_lyrics: FileLyrics, format: FileFormat, opus_only: bool) {
+    groups::init(data_dir);
     let file = data_dir.join("downloads.json");
     let index = match std::fs::read(&file) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -391,9 +394,17 @@ fn retime_settled(video_id: &str, wait: impl FnOnce()) -> bool {
 
 /// Ask for a new folder (the system picker, on its own thread).
 pub fn pick_folder(ctx: &egui::Context) {
+    #[cfg(target_os = "android")]
+    let _ = ctx;
+    #[cfg(not(target_os = "android"))]
+    pick_folder_dialog(ctx);
+}
+
+#[cfg(not(target_os = "android"))]
+fn pick_folder_dialog(ctx: &egui::Context) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        if let Some(dir) = crate::ui::picking(|| rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder()) {
+        if let Some(dir) = rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder() {
             set_folder(dir);
             ctx.request_repaint();
         }
@@ -418,7 +429,7 @@ pub fn open_dir(dir: &Path) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = crate::open::url(dir);
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
 }
 
 /// Open the song's folder in Explorer with the file selected.
@@ -444,7 +455,7 @@ pub fn show_file(path: &Path) {
             .output()
             .is_ok_and(|o| o.status.success());
         if !shown && let Some(dir) = path.parent() {
-            let _ = crate::open::url(dir);
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
     }
 }
@@ -737,6 +748,38 @@ pub fn all() -> Vec<Track> {
     set_gone(missing, since);
     found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     found.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Older builds recorded collection downloads when their own folders were enabled.
+/// Album tags on a standalone song aren't evidence that the collection was downloaded.
+pub(crate) fn legacy_groups(tracks: &[Track]) -> Vec<groups::Group> {
+    use groups::{Group, Key};
+    let st = STATE.read().unwrap();
+    let mut positions = HashMap::new();
+    let mut groups = Vec::<Group>::new();
+    for track in tracks {
+        let Some(entry) = st.index.get(&track.id) else { continue };
+        let Some(id) = entry.list.as_deref() else { continue };
+        let album = track.album.as_ref().filter(|a| a.id.as_deref() == Some(id));
+        let key = if album.is_some() || id.starts_with("MPRE") {
+            Key::Album(id.to_owned())
+        } else {
+            Key::Playlist(id.to_owned())
+        };
+        let at = *positions.entry(key.clone()).or_insert_with(|| {
+            let folder_name = entry.path.parent().and_then(Path::file_name).and_then(|name| name.to_str());
+            let title = album.map(|a| a.name.as_str()).filter(|s| !s.is_empty()).or(folder_name).unwrap_or(id);
+            groups.push(Group { key, title: title.to_owned(), thumbs: Vec::new(), tracks: Vec::new() });
+            groups.len() - 1
+        });
+        groups[at].tracks.push(track.clone());
+    }
+    for group in &mut groups {
+        if matches!(group.key, Key::Album(_)) {
+            group.tracks.sort_by_key(|t| t.track_nr.unwrap_or(u16::MAX));
+        }
+    }
+    groups
 }
 
 /// How many songs have been saved this session. Read before `all`: `saved_since` from
@@ -1058,7 +1101,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
         std::fs::write(&part, &audio)?;
     }
     std::fs::rename(&part, &path)?;
-    // Still holding the write lock: a delete can't take the file away before its entry is in.
+    drop(_writing);
     {
         let mut st = STATE.write().unwrap();
         // Saved again, it stays the song version of the videos it was already.
@@ -1073,46 +1116,8 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
         st.saved.push(t.id.clone());
         st.relink();
     }
-    drop(_writing);
     write_index();
     Ok(path)
-}
-
-/// Take a downloaded song off disk: its file, its lyrics, and its place in the index.
-/// `None`: it wasn't downloaded (or was already deleted), so there was nothing to do.
-pub fn delete(video_id: &str) -> anyhow::Result<Option<PathBuf>> {
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let (path, shared) = {
-        let st = STATE.read().unwrap();
-        let Some(path) = st.index.get(video_id).map(|e| e.path.clone()) else {
-            return Ok(None);
-        };
-        let shared = st.index.iter().any(|(id, e)| id != video_id && e.path == path);
-        (path, shared)
-    };
-    // Another song's file now has this name (this one's was moved away, and that one saved
-    // in its place): only the entry goes.
-    if !shared {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    if let Some(l) = lyrics_file(video_id) {
-        let _ = std::fs::remove_file(l);
-    }
-    // Still holding the write lock: a save of this song can't land between the file going
-    // and its entry going, and be left out of the index.
-    {
-        let mut st = STATE.write().unwrap();
-        st.index.remove(video_id);
-        st.gone.remove(video_id);
-        st.relink();
-    }
-    drop(_writing);
-    write_index();
-    Ok(Some(path))
 }
 
 /// "Artists - Title", safe as a Windows file name.
@@ -1504,21 +1509,6 @@ mod tests {
             assert!(playback_file(&vc.id, allow_song, false).is_some_and(|f| f.song.is_none()));
         }
         assert!(open(&vc.id).is_some());
-
-        // Deleted, a song goes off disk, out of the index and out of the lists.
-        assert_eq!(delete("b").unwrap(), Some(b.clone()));
-        assert!(!b.exists());
-        assert_eq!(path("b"), None);
-        assert!(!is_listed(&song("b", "Same")));
-        let written: HashMap<String, Entry> = serde_json::from_slice(&std::fs::read(dir.join("downloads.json")).unwrap()).unwrap();
-        assert!(!written.contains_key("b") && written.contains_key("a"));
-        // Nothing left to delete the second time.
-        assert_eq!(delete("b").unwrap(), None);
-        // An entry whose file name another song's file now has: the entry goes, the file stays.
-        let a = STATE.read().unwrap().index["a"].clone();
-        STATE.write().unwrap().index.insert("moved".into(), a.clone());
-        assert_eq!(delete("moved").unwrap(), Some(a.path.clone()));
-        assert!(a.path.exists() && path("a").is_some() && path("moved").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

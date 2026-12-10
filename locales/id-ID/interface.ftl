@@ -66,7 +66,6 @@ ui-close = Tutup
 ui-copy-link = Salin tautan
 ui-create = Buat
 ui-collaborate = Kolaborasi
-ui-song-info = Info lagu
 ui-subscribe = Subscribe
 ui-subscribed = Disubscribe
 ui-loading = Memuat…

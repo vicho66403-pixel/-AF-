@@ -199,26 +199,31 @@ pub struct Shelf {
     /// Small line above the title ("GRAPE JUICE" on Listen again).
     pub strapline: Option<String>,
     pub strap_thumb: Option<String>,
+    #[serde(default)]
+    pub artist_id: Option<String>,
     /// Listen again: its thumbnail is the account's own channel. Told by that, not the
     /// title, which comes in the language asked for.
     #[serde(default)]
     pub own: bool,
-    /// The speed dial shelf (Listen again): told by its More button or its title opening
-    /// `FEmusic_listen_again`, not the title, which comes translated. Drawn in two rows
-    /// when it arrives as cards.
-    #[serde(default)]
-    pub speed_dial: bool,
     pub kind: ShelfKind,
 }
 
-/// Which of Home's shelves is Quick picks: by its title in English (`hl`, Settings › Song
-/// info), and in another language ("Schnellauswahl", "曲のミックス") as the first shelf of song rows.
-pub fn quick_picks(shelves: &[Shelf], hl: &str) -> Option<usize> {
-    let rows = |s: &Shelf| matches!(s.kind, ShelfKind::Songs { .. });
-    if hl == crate::locale::ENGLISH.hl {
-        return shelves.iter().position(|s| s.title == "Quick picks");
+impl Shelf {
+    pub fn is_listen_again(&self) -> bool {
+        self.own || matches!(self.title.as_str(), "Listen again" | "Volver a escuchar")
     }
-    shelves.iter().position(rows)
+}
+
+/// Use the shelf's title when recognized. For other content languages, retain the
+/// first song shelf fallback after excluding Listen again.
+pub fn quick_picks(shelves: &[Shelf], hl: &str) -> Option<usize> {
+    let rows = |s: &Shelf| matches!(s.kind, ShelfKind::Songs { .. }) && !s.is_listen_again();
+    let named = shelves.iter().position(|s| rows(s) && matches!(s.title.as_str(), "Quick picks" | "Mezclas de canciones" | "Selección rápida"));
+    if named.is_some() || matches!(hl, "en" | "es" | "es-419" | "es-US") {
+        named
+    } else {
+        shelves.iter().position(rows)
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +232,7 @@ mod quick_picks_tests {
 
     fn shelf(title: &str, songs: bool) -> Shelf {
         let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4 } } else { ShelfKind::Cards(vec![]) };
-        Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, kind }
+        Shelf { title: title.into(), strapline: None, strap_thumb: None, artist_id: None, own: false, kind }
     }
 
     #[test]
@@ -237,6 +242,18 @@ mod quick_picks_tests {
         assert_eq!(quick_picks(&[shelf("Listen again", false), shelf("Covers", true)], "en"), None);
         assert_eq!(quick_picks(&[shelf("もう一度聴く", false), shelf("曲のミックス", true), shelf("カバー", true)], "ja"), Some(1));
         assert_eq!(quick_picks(&[shelf("Mixed for you", false)], "ja"), None);
+    }
+
+    #[test]
+    fn quick_picks_prefers_a_named_shelf_over_other_song_rows() {
+        let shelves = [
+            shelf("Volver a escuchar", true),
+            shelf("Versiones y remezclas", true),
+            shelf("Mezclas de canciones", true),
+        ];
+        assert_eq!(quick_picks(&shelves, "es"), Some(2));
+        assert_eq!(quick_picks(&shelves[..2], "es-419"), None);
+        assert_eq!(quick_picks(&shelves[..1], "ja"), None);
     }
 }
 

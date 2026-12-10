@@ -9,6 +9,13 @@ nav-liked-songs = Liked songs
 nav-albums = Albums
 nav-artists = Artists
 nav-podcasts = Podcasts
+nav-popular-podcasts = Popular podcasts
+nav-discover-podcasts = Explore shows
+nav-podcast-episodes = Podcast episodes
+nav-saved-podcasts = Saved shows
+nav-podcasts-unavailable = Podcasts couldn’t be loaded right now.
+nav-retry = Try again
+nav-music = Music
 nav-history = History
 nav-uploads = Uploads
 nav-listen-together = Listen together
@@ -18,15 +25,15 @@ nav-sign-in = Sign in
 nav-sign-in-playlists = Sign in to see your playlists
 nav-playlists-failed = Couldn't load your playlists
 nav-load-failed = Couldn't load this page
-# Heading over the page while YouTube Music can't be reached.
-nav-offline = You're offline
-# The same, when a proxy is set: the proxy may be what's down.
-nav-offline-proxy = Can't connect
 nav-empty = Nothing here yet
 nav-back = Back
 nav-forward = Forward
 nav-refresh = Refresh
 nav-refresh-shortcut = Refresh (F5)
+nav-search = Search
+nav-search-prompt = What do you want to listen to?
+nav-browse-music = Music
+nav-resize-panel = Resize panel
 nav-search-music = Search songs, albums, artists
 nav-search-podcasts = Search songs, albums, artists, podcasts
 nav-clear-search = Clear search
@@ -55,6 +62,7 @@ nav-more-releases = More releases
 nav-episodes = Episodes
 nav-top-result = Top result
 nav-show-all = Show all
+nav-show-more = Show more
 nav-albums-singles = Albums & singles
 nav-from-library = From your library
 nav-featured-on = Featured on
@@ -68,4 +76,14 @@ nav-kept-playlists = Kept playlists
 nav-all-downloads = All downloads
 nav-offline-track-missing = File unavailable
 nav-offline-downloads = Songs saved on this computer. They play from their files, so they work offline and without signing in.
-nav-no-downloads = No downloads yet. Download a song from its ⋮ menu, or a whole album or playlist from its page.
+nav-no-downloads = No downloads yet. Download a song from its ⋯ menu, or a whole album or playlist from its page.
+nav-downloaded-groups = Albums & playlists
+nav-no-downloaded-groups = Download an album or playlist from its page to see it here. Individual downloads are in Songs.
+nav-save-download-group = Save as group
+nav-downloaded-album-tracks = { $count ->
+    [one] 1 downloaded song
+   *[other] { $count } downloaded songs
+}
+nav-app-menu = App menu
+
+nav-no-album = Songs without an album

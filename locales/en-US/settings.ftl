@@ -45,13 +45,6 @@ settings-not-signed-in = Not signed in
 settings-not-signed-in-desc = Sign in to get your home feed, library and likes.
 settings-sign-in-with-google = Sign in with Google
 settings-sign-in-finish = Finish signing in in the window that opened.
-settings-sign-in-with-cookies = Sign in with cookies
-settings-sign-in-with-cookies-desc = Paste the Cookie header from youtube.com or music.youtube.com in your browser.
-settings-paste-cookies = Paste cookies
-settings-open-in-browser = Open in browser
-settings-cookie-instructions = Sign in at youtube.com or music.youtube.com in a private browser window and open the developer tools (F12, or ⌥⌘I on a Mac). Under Network, reload the page, click any request and copy its Cookie header. Then close the private window without signing out, so the browser stops using that sign-in.
-settings-cookie-hint = Cookie header (SAPISID=…; SID=…)
-settings-sign-in = Sign in
 settings-no-channel = { $name } (No channel)
 settings-another-channel = Another channel
 settings-channel-not-during-transfer = Not while a transfer runs
@@ -61,12 +54,6 @@ settings-switching = Switching…
 
 settings-autoplay = Autoplay
 settings-autoplay-desc = Keep playing similar songs when the queue ends.
-settings-pick-up-queue = Pick up the queue from other devices
-settings-pick-up-queue-desc = When nothing is playing here, bring in the queue you last played on your phone or elsewhere, paused. Needs Premium.
-settings-resume-on-open = Resume playback when the app opens
-settings-resume-on-open-desc = Play the last song on from where you left it, also when the app starts in the tray at sign-in.
-settings-shuffle-unplayed-albums = Shuffle only unplayed album tracks
-settings-shuffle-unplayed-albums-desc = When you turn on shuffle during an album, only tracks that haven't started playing in this queue are shuffled next.
 settings-smart-shuffle = Smart shuffle
 settings-smart-shuffle-desc = While shuffling, songs like the one playing are mixed in, one after every three. They go again when shuffle is switched off.
 settings-gapless-playback = Gapless playback
@@ -74,11 +61,6 @@ settings-gapless-playback-desc = Play consecutive songs without a pause between 
 settings-crossfade-songs = Crossfade songs
 settings-crossfade-songs-desc = Blend the end of each song into the start of the next.
 settings-crossfade-length = Crossfade length
-settings-crossfade-style = Crossfade style
-settings-crossfade-style-desc = Blend at a steady rate, ease into and out of the fade, or switch the bass near the middle.
-settings-crossfade-linear = Linear
-settings-crossfade-smooth = Smooth
-settings-crossfade-bass-swap = Bass swap
 settings-crossfade-when-skipping = Crossfade when skipping
 settings-crossfade-when-skipping-desc = Also fade into the next song when you skip ahead. Going back or picking a song still switches right away.
 settings-skip-silence = Skip silence at the end
@@ -119,8 +101,6 @@ settings-sound = Sound
 settings-volume-normalization = Volume normalization
 settings-logarithmic-volume = Logarithmic volume
 settings-logarithmic-volume-desc = Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels.
-settings-volume-step = Volume step
-settings-volume-step-desc = How far a notch of the mouse wheel, or Volume up / down, moves the volume.
 settings-fade-when-pausing = Fade when pausing
 settings-fade-when-pausing-desc = Turn the music down when you pause, and back up when you play again, over a fifth of a second. Off, it stops and starts right away.
 settings-high-quality-audio = High quality audio
@@ -293,8 +273,6 @@ settings-animation-speed = Animation speed
 settings-animation-speed-desc = How fast pages, menus and panels move and fade in. Lyrics keep time with the song. 100% is the theme's own.
 settings-smooth-scrolling = Smooth scrolling
 settings-smooth-scrolling-desc = A mouse wheel's notches glide. Off, each one scrolls at once. Touchpads scroll the same either way.
-settings-rubber-band-scrolling = Rubber band scrolling
-settings-rubber-band-scrolling-desc = A page pulls past its top or bottom and springs back. Off, it stops at its ends.
 settings-flat-background = Flat background
 settings-flat-background-desc = One color behind the pages and Now playing, with no album art and no gradient.
 settings-flat-background-colour = Background color
@@ -327,12 +305,8 @@ settings-looking-for-fonts = Looking for fonts…
 settings-pill-mini-player-desc = Experimental. A small pill that shows its controls when you point at it. Double-click it for the full window.
 settings-pill-mini-player-desc-needs-opengl = Experimental. A small pill that shows its controls when you point at it. Needs OpenGL, not Vulkan.
 settings-mini-player = Mini player
-settings-auto-mini-player = Switch to mini player when unfocused
-settings-auto-mini-player-desc = When you switch to another app, the window becomes the mini player. Coming back to ytm-rs brings back the full window; clicking the mini player keeps it.
 settings-pill-mini-player = Pill mini player
 settings-mini-autohide = Auto-hide controls
-settings-mini-swipe = Swipe to a corner
-settings-mini-swipe-desc = A two-finger touchpad swipe over the mini player sends it to a screen corner, instead of changing the volume.
 settings-mini-autohide-desc = In lyrics mode, the top bar and player controls slide away, leaving only the lyrics. They come back while you point at the mini player.
 settings-mini-pill-extended = Keep the pill extended in lyrics mode
 settings-mini-pill-extended-desc = The mini player stays at its hovered width while lyrics are showing, giving the line more room. Pointing at it still shows the controls.
@@ -340,8 +314,6 @@ settings-mini-cover-bg = Cover art background
 settings-mini-cover-bg-desc = The song's cover art fills the mini player card, dimmed behind the lyrics and controls.
 settings-mini-cover-blur = Cover blur index
 settings-mini-cover-opacity = Cover opacity
-settings-mini-pill-opacity = Pill opacity
-settings-mini-pill-opacity-desc = How solid the pill's background is, and the card's without cover art. The text, cover and buttons stay solid.
 settings-keep-on-top = Keep on top
 settings-keep-on-top-desc = The mini player stays above other windows.
 settings-pill-mini-player-restart-desc = The mini player changes style from the next start.
@@ -351,6 +323,8 @@ settings-keep-on-top-wayland-restart-desc = The window changes from the next sta
 
 ## App icon
 
+settings-app-icon-note-android = Changes the icon on the home screen. Some launchers move the shortcut when it changes
+settings-preview-desc-android = How it looks on the home screen.
 settings-app-icon-note-linux = Changes the icon in the app menu, on the window and in the tray
 settings-app-icon-note = Changes the icon on the window, taskbar, tray and Start menu
 settings-app-icon = App icon
@@ -376,15 +350,9 @@ settings-lastfm-allow = Allow ytm-rs on the Last.fm page that opened in your bro
 # After "Last.fm: ", when signing in wasn't allowed on that page in time.
 settings-lastfm-not-allowed = Last.fm wasn't allowed in time
 settings-lastfm-desc = Scrobble what you play to your Last.fm profile.
-# When this copy of ytm-rs was built without a Last.fm API key, as builds from source are.
-settings-lastfm-unavailable = Last.fm isn't available in this build of ytm-rs.
-# A notice when Last.fm no longer accepts the saved sign-in, for example after an update.
-settings-lastfm-signed-out = Last.fm signed you out. Connect it again in Settings to keep scrobbling.
 settings-disconnect = Disconnect
 settings-connect = Connect
 settings-listenbrainz-connected = Sending what you play to { $name }'s profile.
-# When connected to a server other than listenbrainz.org. { $server } is its host name, such as "music.example.com".
-settings-listenbrainz-connected-server = Sending what you play to { $name }'s profile on { $server }.
 settings-listenbrainz-desc = Send what you play to your ListenBrainz profile.
 settings-user-token = User token
 settings-listenbrainz-token-hint = Paste your ListenBrainz user token
@@ -392,12 +360,6 @@ settings-listenbrainz-token-link = Get your token on listenbrainz.org
 # After "ListenBrainz: ", when Connect is pressed.
 settings-listenbrainz-token-missing = paste your user token first
 settings-listenbrainz-token-refused = ListenBrainz didn't accept that token
-settings-listenbrainz-server = Server
-settings-listenbrainz-server-hint = Leave empty for ListenBrainz, or paste another server's API address
-# After "ListenBrainz: ", when the Server field isn't a web address.
-settings-listenbrainz-server-invalid = the server should be a web address, such as https://music.example.com/apis/listenbrainz/1
-# After "ListenBrainz: ", when the Server address answers, but not as a ListenBrainz API.
-settings-listenbrainz-not-a-server = that server address doesn't answer like the ListenBrainz API
 
 ## Language
 
@@ -414,15 +376,6 @@ settings-song-info-language = Song info language
 settings-song-info-language-desc = The language song titles, artist and album names and YouTube Music's shelves come in, where YouTube Music has them in it.
 settings-song-info-country = Song info country
 settings-song-info-country-desc = The country charts and recommendations are for.
-
-## Sharing: what Copy link and Share hand out.
-
-settings-sharing = Sharing
-settings-youtube-links = Copy as YouTube links
-settings-youtube-links-desc = Copied and shared links point at youtube.com instead of music.youtube.com.
-settings-hidden-home = Hidden on Home
-settings-hidden-home-none = Nothing is hidden. To hide a section on Home, use the ⋮ next to its title.
-settings-hidden-home-show = Show
 
 ## Window
 
@@ -557,10 +510,7 @@ settings-next-previous-song = Next / previous song
 settings-ctrl = Ctrl
 settings-volume-up-down = Volume up / down
 settings-shortcut-seek = Back / forward 5 seconds in the song
-settings-shortcut-like = Like the song playing, or remove its like
 settings-shortcut-command-palette = Command palette: pages, settings, playlists and actions
-settings-shortcut-open-settings = Open Settings
-settings-other-keyboard-shortcuts = Other in-app keyboard shortcuts
 settings-search = Search
 settings-shortcut-find-in-list = Find in a song list
 settings-shift = Shift
@@ -617,6 +567,11 @@ settings-whats-new-in = What's new in { $version }
 ## About
 
 settings-about-tagline = A fast, native YouTube Music client.
+settings-about-af-tagline = An independent YouTube Music player for Android.
+settings-about-af-updates = Install the APK for the new version over your current installation.
+settings-about-project = Original project
+settings-about-af-project = Based on ytm-rs by grapedjuice.
+settings-about-license = License
 settings-copy = Copy
 settings-copy-version-tip = Double-click to copy the version
 settings-version-copied = Version copied
@@ -628,6 +583,9 @@ settings-background = Background
 settings-about-background-credit = A port of Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Fonts and icons
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
+settings-about-af-fonts-credit = Barlow Condensed, Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
+settings-android-port = Android port
+settings-about-android-credit = Ported from desktop to Android by Juan Souza Couto (americanoow)
 # { $shown } is { $count } written with its thousands separators.
 settings-downloads-and-counting = { $count ->
     [one] { $shown } download and counting

@@ -3,7 +3,6 @@
 status-upload-complete = Envio concluído ({ $count }). O YouTube Music pode levar um minuto para processar as faixas.
 status-upload-failed = Falha no envio: { $details }
 status-upload-partial = Enviadas: { $count }. Falhas: { $details }
-status-upload-duplicate = { $name } (já está nos seus envios)
 status-waiting-transfer = Aguardando a transferência concluir as curtidas…
 status-liking-progress = Curtindo: { $done } de { $total }…
 status-unliking-progress = Removendo curtidas: { $done } de { $total }…
@@ -11,7 +10,6 @@ status-playlist-created = Playlist criada
 status-new-playlist-tracks = Faixas na nova playlist: { $count }
 status-playlist-added = Adicionado à playlist
 status-playlist-updated = Playlist atualizada
-status-picture-unreadable = Não foi possível ler essa imagem. Tente JPEG, PNG ou WebP.
 status-playlist-sorted = Playlist ordenada
 status-playlist-sort-failed = Não foi possível ordenar a playlist
 status-playlist-move-failed = O YouTube Music não salvou a mudança de ordem
@@ -43,7 +41,6 @@ status-episodes = { $count ->
     [one] { $count } episódio
    *[other] { $count } episódios
 }
-# { $shown } is { $count } written short: "1.2M".
 status-plays = { $count ->
     [one] { $shown } reprodução
    *[other] { $shown } reproduções

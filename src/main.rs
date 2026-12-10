@@ -12,8 +12,13 @@ mod renderer;
 mod rtss;
 mod airplay;
 mod chromecast;
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(test, target_os = "android"))]
+mod cookie_import;
 mod art;
 mod audio;
+mod mix;
 mod awake;
 mod backdrop;
 mod backend;
@@ -23,8 +28,6 @@ mod canvas;
 mod deeplink;
 mod destination;
 mod discord;
-#[cfg(target_os = "macos")]
-mod dock_icon;
 mod downloads;
 mod hotkeys;
 mod images;
@@ -35,20 +38,19 @@ mod lastfm;
 mod scrobble_store;
 #[cfg(test)]
 mod scrobble_tests;
+#[cfg_attr(target_os = "android", path = "android/login.rs")]
 mod login;
 mod link;
 mod listenbrainz;
 mod locale;
 mod lyrics;
-mod lyrics_cache;
-#[cfg(target_os = "macos")]
-mod macos;
 mod m4a;
 mod media;
 mod model;
+mod made_for_you;
+mod slowdown;
 mod node;
 mod notify;
-mod open;
 mod opus;
 mod preset;
 mod recognize;
@@ -59,7 +61,9 @@ mod stream;
 mod theme;
 mod transfer;
 mod translate;
+#[cfg_attr(target_os = "android", path = "android/tray.rs")]
 mod tray;
+#[cfg_attr(target_os = "android", path = "android/turnstile.rs")]
 mod turnstile;
 mod ui;
 mod update;
@@ -77,6 +81,12 @@ use crossbeam_channel::unbounded;
 /// Window size on first launch, and the smallest it may be (points).
 pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
 pub const MIN_SIZE: [f32; 2] = [760.0, 480.0];
+
+/// The window's least size: `MIN_SIZE`, unless the dev hook `YTM_FORM` is trying a phone's
+/// or tablet's layout, which needs a window as small as theirs.
+pub fn min_size() -> [f32; 2] {
+    if std::env::var_os("YTM_FORM").is_some() { [320.0, 320.0] } else { MIN_SIZE }
+}
 
 fn main() -> eframe::Result {
     // glibc gives each thread that allocates its own heap (up to 8 per core), and what a
@@ -124,14 +134,14 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
-    // A link (a jam's, or a song, album, artist or playlist on YouTube Music or YouTube):
-    // hand it to the running instance if there is one, else open it once this one is up.
-    // Before `init_logging`, which would truncate the running instance's log file.
-    if let Some((link, msg)) = deeplink::from_args() {
-        if deeplink::forward_to_running(&msg) {
+    // A jam link (`ytm-rs://jam/CODE` or the https share link): hand it to the running
+    // instance if there is one, else join once this one is up. Before `init_logging`,
+    // which would truncate the running instance's log file.
+    if let Some(code) = deeplink::from_args() {
+        if deeplink::forward_to_running(&code) {
             return Ok(());
         }
-        deeplink::push(link);
+        deeplink::push(code);
     } else if deeplink::forward_show() {
         return Ok(());
     }
@@ -151,7 +161,7 @@ fn main() -> eframe::Result {
         .with_title("YT Music")
         .with_app_id("ytm-rs")
         .with_inner_size(DEFAULT_SIZE)
-        .with_min_inner_size(MIN_SIZE)
+        .with_min_inner_size(min_size())
         // Windows, and Linux where the desktop draws none: the app draws its own title
         // bar (see `ui::titlebar`).
         .with_decorations(!ui::custom_titlebar())
@@ -195,6 +205,8 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         wgpu_options: renderer::wgpu_options(),
+        #[cfg(target_os = "android")]
+        android_app: Some(android::app()),
         ..Default::default()
     };
 
@@ -208,7 +220,7 @@ fn main() -> eframe::Result {
             started.set(true);
             // The fallback drew: keep it, as a wgpu failure keeps OpenGL, so later launches
             // don't fail on OpenGL first and Settings shows what's in use.
-            if renderer::retry() == Some(renderer::Renderer::Wgpu) && cc.wgpu_render_state.is_some() {
+            if renderer::retrying() && cc.wgpu_render_state.is_some() {
                 log::info!("renderer: {} works where OpenGL didn't; keeping it", renderer::api_name());
                 let _ = renderer::save(&data_dir(), renderer::Renderer::Wgpu);
             }
@@ -217,6 +229,8 @@ fn main() -> eframe::Result {
             i18n::init(language.as_deref());
 
             let ctx = cc.egui_ctx.clone();
+            #[cfg(target_os = "android")]
+            android::set_context(&ctx);
             theme::install_style(&ctx);
             theme::install_fonts(&ctx, "inter", &[]);
             theme::warm_fonts(&ctx);
@@ -230,7 +244,7 @@ fn main() -> eframe::Result {
                 }
             };
 
-            // Links from later launches arrive over a pipe (first instance only).
+            // Jam links from later launches arrive over a pipe (first instance only).
             deeplink::listen(wake);
             // Before the first frame, which then draws in the desktop's light or dark style.
             #[cfg(target_os = "linux")]
@@ -302,9 +316,6 @@ fn main() -> eframe::Result {
             {
                 ui::set_titlebar_view(h.ns_view.as_ptr());
             }
-            // Settings… (⌘,), Close (⌘W), Quit and the Dock icon (see `macos`).
-            #[cfg(target_os = "macos")]
-            macos::install(wake);
             let media = media::Media::new(hwnd(cc), media_tx, media::Direct::new(audio.clone()), wake);
 
             if let Some(rs) = &cc.wgpu_render_state {
@@ -334,38 +345,31 @@ fn main() -> eframe::Result {
             )))
         }),
     );
-    // Start a fresh process on the other renderer: eframe's event loop and GPU state
-    // cannot be reset after a failed start. Pass on this launch's arguments, such as a
-    // jam link waiting to be joined.
-    let relaunch_on = |on| {
-        let args = renderer::retry_args(std::env::args_os().skip(1), on);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        std::env::current_exe().is_ok_and(|exe| update::start_after_exit_with_args(&exe, &args))
-    };
     if let Err(error) = &run {
         match renderer {
-            renderer::Renderer::Wgpu if renderer::retry().is_some() => {
+            renderer::Renderer::Wgpu if renderer::retrying() => {
                 log::error!("renderer: {} fallback failed: {error}", renderer::api_name());
             }
-            // A wgpu window that won't open (no adapter, say) would fail the same way at
-            // every launch: go back to OpenGL for this one and the next.
-            renderer::Renderer::Wgpu if !started.get() && matches!(error, eframe::Error::Wgpu(_)) => {
-                log::error!("renderer: {} failed to start ({error}); switching back to OpenGL", renderer::api_name());
+            // A wgpu window that won't open would fail the same way at every launch: go
+            // back to OpenGL for the next one.
+            renderer::Renderer::Wgpu => {
+                log::error!("renderer: {} failed to start; switching back to OpenGL", renderer::api_name());
                 let _ = renderer::save(&data_dir(), renderer::Renderer::OpenGl);
-                if relaunch_on(renderer::Renderer::OpenGl) {
-                    return Ok(());
-                }
             }
-            renderer::Renderer::OpenGl if renderer::retry().is_some() => {
-                log::error!("renderer: OpenGL fallback failed: {error}");
-            }
+            // Start a fresh process: eframe's event loop and GPU state cannot be reset
+            // after a failed OpenGL startup.
             renderer::Renderer::OpenGl if !started.get()
-                && renderer::retry().is_none()
+                && !renderer::retrying()
                 && matches!(error, eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_))
                 && renderer::available() =>
             {
                 log::warn!("renderer: OpenGL failed to start ({error}); trying {}", renderer::api_name());
-                if relaunch_on(renderer::Renderer::Wgpu) {
+                // Pass on this launch's arguments, such as a jam link waiting to be joined.
+                let args = renderer::retry_args(std::env::args_os().skip(1));
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Ok(exe) = std::env::current_exe()
+                    && update::start_after_exit_with_args(&exe, &args)
+                {
                     return Ok(());
                 }
             }
@@ -391,6 +395,23 @@ fn hwnd(_: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
 
 /// Log to stderr in debug builds; release builds have no console, so log to a file
 /// next to the settings (overwritten each launch).
+#[cfg(target_os = "android")]
+fn init_logging() {
+    // To logcat, under the tag the build instructions filter on.
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("ytm-rs")
+            .with_max_level(log::LevelFilter::Info)
+            .with_filter(android_logger::FilterBuilder::new().parse("warn,ytm_rs=info,ytm_rs_android=info").build()),
+    );
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("thread '{}' {info}", std::thread::current().name().unwrap_or("<unnamed>"));
+        default(info);
+    }));
+}
+
+#[cfg(not(target_os = "android"))]
 fn init_logging() {
     let mut builder = env_logger::Builder::from_env(
         // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,ytm_rs=debug cargo build.
@@ -523,18 +544,9 @@ fn settle_window_system() {
         // SAFETY: as below, nothing else is running yet.
         unsafe {
             std::env::set_var("WAYLAND_DISPLAY", d);
-            // What the session was before the last run's switch, when it kept that.
-            match std::env::var_os(open::ORIG_XDG_SESSION_TYPE) {
-                Some(v) => std::env::set_var("XDG_SESSION_TYPE", v),
-                None => std::env::set_var("XDG_SESSION_TYPE", "wayland"),
-            }
-            match std::env::var_os(open::ORIG_GDK_BACKEND) {
-                Some(v) => std::env::set_var("GDK_BACKEND", v),
-                None => std::env::remove_var("GDK_BACKEND"),
-            }
+            std::env::set_var("XDG_SESSION_TYPE", "wayland");
+            std::env::remove_var("GDK_BACKEND");
             std::env::remove_var("YTM_WAYLAND_DISPLAY");
-            std::env::remove_var(open::ORIG_XDG_SESSION_TYPE);
-            std::env::remove_var(open::ORIG_GDK_BACKEND);
         }
     }
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
@@ -550,14 +562,6 @@ fn settle_window_system() {
         unsafe {
             if let Some(d) = std::env::var_os("WAYLAND_DISPLAY") {
                 std::env::set_var("YTM_WAYLAND_DISPLAY", d);
-            }
-            // Kept for what we start to open a link or a file: the opener (a Flatpak browser)
-            // needs the session as it was, not ours. Unset stays unset (nothing kept).
-            for (key, kept) in [("XDG_SESSION_TYPE", open::ORIG_XDG_SESSION_TYPE), ("GDK_BACKEND", open::ORIG_GDK_BACKEND)] {
-                match std::env::var_os(key) {
-                    Some(v) => std::env::set_var(kept, v),
-                    None => std::env::remove_var(kept),
-                }
             }
             std::env::remove_var("WAYLAND_DISPLAY");
             std::env::remove_var("WAYLAND_SOCKET");

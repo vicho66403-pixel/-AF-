@@ -20,6 +20,7 @@ use crate::jsc::Solver;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const VERSION: &str = "1.20260707.12.00";
+const PLAYLIST_COVER_UPLOAD: &str = "https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail";
 
 /// `resp` if it succeeded; otherwise its status with the start of what the server said,
 /// which says why (a bare status doesn't).
@@ -35,6 +36,22 @@ async fn checked(resp: reqwest::Response) -> anyhow::Result<reqwest::Response> {
 fn status_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
     anyhow::anyhow!("HTTP {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") })
+}
+
+fn upload_target(start: &str, headers: &reqwest::header::HeaderMap) -> anyhow::Result<Url> {
+    let header = |key| headers.get(key).and_then(|value| value.to_str().ok());
+    let location = header("x-goog-upload-url").and_then(|url| Url::parse(url).ok());
+    if start == PLAYLIST_COVER_UPLOAD {
+        // Playlist images finalize at the same endpoint with its resumable upload ID.
+        // Use the ID from the response URL too if that is the only place it was sent.
+        let upload_id = header("x-guploader-uploadid").filter(|id| !id.is_empty()).map(str::to_owned)
+            .or_else(|| location.as_ref()?.query_pairs().find(|(key, _)| key == "upload_id").map(|(_, id)| id.into_owned()))
+            .ok_or_else(|| anyhow::anyhow!("YouTube Music didn't return a picture upload ID"))?;
+        let mut url = Url::parse(start)?;
+        url.query_pairs_mut().append_pair("upload_id", &upload_id).append_pair("upload_protocol", "resumable");
+        return Ok(url);
+    }
+    location.ok_or_else(|| anyhow::anyhow!("YouTube Music didn't accept the upload"))
 }
 
 /// Whether an upload failed because the account already has that file: YouTube's upload
@@ -188,11 +205,6 @@ impl Session {
         self.cookie.split(';').find_map(|kv| kv.trim().strip_prefix(name)?.strip_prefix('='))
     }
 
-    /// Whether the cookie header carries a first-party SAPISID cookie needed by music.youtube.com.
-    pub fn has_auth_cookie(&self) -> bool {
-        ["SAPISID", "__Secure-1PAPISID"].iter().any(|name| self.get(name).is_some_and(|v| !v.trim().is_empty()))
-    }
-
     /// `SAPISIDHASH` authorization, as the web clients send it.
     fn authorization(&self, origin: &str) -> anyhow::Result<String> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -327,24 +339,26 @@ impl Session {
         let bytes = tokio::task::spawn_blocking(move || std::fs::read(p)).await??;
         anyhow::ensure!(bytes.len() <= 300 * 1024 * 1024, "{name} is larger than 300 MB");
         let start = format!("https://upload.youtube.com/upload/usermusic/http?authuser={}", self.session_index);
-        self.resumable(http, &start, "https://music.youtube.com/", format!("filename={name}"), bytes, 600).await?;
+        self.resumable(http, (&start, VERSION), "https://music.youtube.com/", format!("filename={name}"), bytes, 600).await?;
         Ok(())
     }
 
     /// Upload a picture as a playlist's cover, as the pencil on its artwork does on
     /// music.youtube.com: the id of the uploaded image, for `ytm::set_playlist_cover`.
-    pub async fn upload_playlist_cover(&self, http: &reqwest::Client, playlist_id: &str, jpeg: Vec<u8>) -> anyhow::Result<String> {
+    pub async fn upload_playlist_cover(&self, http: &reqwest::Client, playlist_id: &str, version: &str, jpeg: Vec<u8>) -> anyhow::Result<String> {
         let referer = format!("https://music.youtube.com/playlist?list={playlist_id}");
-        let done = self.resumable(http, "https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail", &referer, String::new(), jpeg, 60).await?;
+        let done = self.resumable(http, (PLAYLIST_COVER_UPLOAD, version), &referer, String::new(), jpeg, 60).await?;
         let answer: Value = done.json().await?;
-        answer["encryptedBlobId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music didn't take the picture"))
+        answer["encryptedBlobId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music didn't take the picture"))
     }
 
     /// A resumable upload, started at `start` and then sent in one go, with the web
     /// client's headers and the visitor ID on both requests. The finishing response.
-    async fn resumable(&self, http: &reqwest::Client, start: &str, referer: &str, start_body: String, bytes: Vec<u8>, send_secs: u64) -> anyhow::Result<reqwest::Response> {
+    async fn resumable(&self, http: &reqwest::Client, endpoint: (&str, &str), referer: &str, start_body: String, bytes: Vec<u8>, send_secs: u64) -> anyhow::Result<reqwest::Response> {
         const ORIGIN: &str = "https://music.youtube.com";
-        let req = |url: &str| -> anyhow::Result<reqwest::RequestBuilder> {
+        let (start, version) = endpoint;
+        let picture = start == PLAYLIST_COVER_UPLOAD;
+        let req = |session: &Self, url: &str| -> anyhow::Result<reqwest::RequestBuilder> {
             let mut req = http
                 .post(url)
                 .header("User-Agent", UA)
@@ -352,26 +366,38 @@ impl Session {
                 .header("X-Origin", ORIGIN)
                 .header("Referer", referer)
                 .header("X-YouTube-Client-Name", "67")
-                .header("X-YouTube-Client-Version", VERSION)
-                .header("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
+                .header("X-YouTube-Client-Version", version)
                 .header("X-Goog-Upload-Protocol", "resumable")
                 .header("X-Goog-Upload-Header-Content-Length", bytes.len().to_string());
-            if let Some(v) = &self.visitor_data {
+            if picture {
+                req = req.header("X-Goog-Api-Format-Version", "1").query(&[("prettyPrint", "false")]);
+            } else {
+                req = req.header("Content-Type", "application/x-www-form-urlencoded;charset=utf-8");
+            }
+            if let Some(v) = &session.visitor_data {
                 req = req.header("X-Goog-Visitor-Id", v);
             }
-            self.sign(req, ORIGIN)
+            session.sign(req, ORIGIN)
         };
         // Said outright: an empty body goes without a length, which Google refuses (411).
-        let start = req(start)?.header("X-Goog-Upload-Command", "start").header(reqwest::header::CONTENT_LENGTH, start_body.len());
-        let started = checked(start.body(start_body).timeout(std::time::Duration::from_secs(20)).send().await?).await?;
-        let url = started
-            .headers()
-            .get("X-Goog-Upload-URL")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| anyhow::anyhow!("YouTube Music didn't accept the upload"))?
-            .to_owned();
-        let send = req(&url)?.header("X-Goog-Upload-Command", "upload, finalize").header("X-Goog-Upload-Offset", "0").body(bytes);
-        checked(send.timeout(std::time::Duration::from_secs(send_secs)).send().await?).await
+        let mut kickoff = req(self, start)?.header("X-Goog-Upload-Command", "start").header(reqwest::header::CONTENT_LENGTH, start_body.len());
+        if picture {
+            kickoff = kickoff.header("X-Goog-Upload-Header-Content-Type", "image/jpeg");
+        }
+        let started = kickoff.body(start_body).timeout(std::time::Duration::from_secs(20)).send().await?;
+        self.note_replaced(started.headers());
+        let started = checked(started).await.map_err(|e| if picture { e.context("starting playlist cover upload") } else { e })?;
+        let url = upload_target(start, started.headers())?;
+        let refreshed = self.updated(started.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()));
+        let mut send = req(refreshed.as_ref().unwrap_or(self), url.as_str())?
+            .header("X-Goog-Upload-Command", "upload, finalize").header("X-Goog-Upload-Offset", "0");
+        if picture {
+            send = send.header("Content-Type", "image/jpeg");
+        }
+        let send = send.body(bytes);
+        let done = send.timeout(std::time::Duration::from_secs(send_secs)).send().await?;
+        self.note_replaced(done.headers());
+        checked(done).await.map_err(|e| if picture { e.context("finishing playlist cover upload") } else { e })
     }
 
     /// Whether the account has YouTube Premium, read from the YouTube top bar logo
@@ -506,7 +532,7 @@ fn pick_format(formats: &[Value], want: Want) -> Option<&Value> {
         Want::Aac => &[141, 140, 139],
         Want::Opus => &[774, 251, 141, 140, 139],
     };
-    itags.iter().find_map(|itag| crate::innertube::audio_format(formats, *itag))
+    itags.iter().find_map(|itag| formats.iter().find(|f| f["itag"] == *itag))
 }
 
 /// Opus in WebM, the format the Opus decoder reads.
@@ -523,16 +549,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn a_session_needs_a_sapisid_with_a_value() {
-        let has = |cookie: &str| Session::new(cookie.into(), 0, None).has_auth_cookie();
-        assert!(has("SID=x; SAPISID=abc"));
-        assert!(has("__Secure-1PAPISID=abc"));
-        assert!(!has("SID=x; SAPISID="));
-        assert!(!has("SAPISID= ; __Secure-1PAPISID="));
-        assert!(!has("__Secure-3PAPISID=abc"));
-    }
 
     #[test]
     fn an_rss_episode_is_its_feeds_file() {

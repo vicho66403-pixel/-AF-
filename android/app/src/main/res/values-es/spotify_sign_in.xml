@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spotify_sign_in_title">Iniciar sesión en Spotify</string>
+    <string name="spotify_sign_in_close">Cerrar</string>
+    <string name="spotify_sign_in_retry">Volver a intentar</string>
+    <string name="spotify_sign_in_loading">Cargando Spotify…</string>
+    <string name="spotify_sign_in_use_spotify">Usa tu correo de Spotify o un código de inicio de sesión en esta ventana.</string>
+    <string name="spotify_sign_in_load_failed">No se pudo cargar la página de inicio de sesión de Spotify.</string>
+</resources>

@@ -32,11 +32,6 @@ window-loading-notes = Carregando notas da versão…
 window-later = Mais tarde
 window-updated = Atualizado para { $version }
 window-what-changed = Veja o que mudou.
-# Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = { $count ->
-    [one] + { $count } outra alteração
-   *[other] + { $count } outras alterações
-}
 window-dismiss = Dispensar
 window-all-notes = Ver todas as notas
 window-got-it = Entendi
@@ -44,7 +39,6 @@ window-installed-when-closed = A versão { $version } está pronta. Será instal
 window-notes-status = Você está na versão { $version }. { $step }
 window-package-instructions = Baixe o novo pacote e instale com sudo pacman -U.
 window-package-download = Baixe e abra o novo .deb para instalar.
-window-package-rpm = Baixe o novo .rpm e instale-o sobre este, com sudo dnf install no Fedora ou sudo zypper install --oldpackage --allow-unsigned-rpm no openSUSE.
 window-package-appimage = Baixe o novo AppImage e use-o no lugar deste.
 window-package-flatpak = Esta cópia atualiza pelo Flatpak: rode flatpak update ou veja na sua loja de aplicativos.
 window-keyboard-volume-up = Aumentar volume
@@ -52,9 +46,17 @@ window-keyboard-volume-down = Diminuir volume
 widget-pin-playlist = Fixar playlist
 widget-unpin-playlist = Desafixar playlist
 widget-show-in-folder = Mostrar na pasta
-widget-delete-download = Excluir da pasta de downloads
 palette-pages = Páginas
 palette-actions = Ações
 palette-title = Paleta de comandos
 palette-search = Buscar páginas, configurações, playlists e ações
 palette-search-for = Buscar “{ $query }”
+
+### Android
+android-paste-cookies = Colar cookies
+android-paste-spotify-hint = O cookie sp_dc de open.spotify.com
+android-cookies-missing = Nenhuma sessão conectada nesse texto
+android-confirm = Entrar
+android-cancel = Cancelar
+android-no-file-picker = Escolher arquivos ainda não está disponível no Android
+android-downloading = Baixando músicas

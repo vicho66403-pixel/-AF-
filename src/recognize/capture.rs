@@ -1,7 +1,8 @@
 //! What the computer is playing, as it plays: mono samples off the default output.
 //! Windows: WASAPI loopback, which cpal opens for an output device's input. macOS 14.6
 //! on: a Core Audio tap, likewise through cpal. Linux: the default output's monitor, from
-//! `parec`.
+//! `parec`. Android lets no app record another's sound: there it's the microphone, near
+//! whatever plays.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -9,9 +10,8 @@ use std::time::Duration;
 use super::Problem;
 
 pub enum Event {
-    /// The samples' rate, and how many channels the device had before they were folded to
-    /// mono, before any.
-    Rate(u32, usize),
+    /// The samples' rate, before any.
+    Rate(u32),
     Audio(Vec<f32>),
     Failed(Problem),
 }
@@ -28,11 +28,19 @@ pub fn record(stop: &AtomicBool, tx: &Tx) {
 /// How often it looks at `stop`.
 const TICK: Duration = Duration::from_millis(50);
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
 fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
 
+    // Asked for the first time: the next try has it.
+    #[cfg(target_os = "android")]
+    if !crate::android::microphone() {
+        return Err(Problem::NoMicrophone);
+    }
+    #[cfg(target_os = "android")]
+    let device = cpal::default_host().default_input_device().ok_or(Problem::NoDevice)?;
+    #[cfg(not(target_os = "android"))]
     let device = cpal::default_host().default_output_device().ok_or(Problem::NoDevice)?;
     // cpal taps an output only when it has no input of its own (a headset's would be its
     // microphone), and its loopback needs macOS 14.6 (CoreAudio's tap, from 14.2, is linked
@@ -45,14 +53,16 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     if device.supports_input() {
         return Err(Problem::HeadsetOutput);
     }
+    #[cfg(target_os = "android")]
+    let config = device.default_input_config().map_err(|e| failed(e, Problem::NoDevice))?;
+    #[cfg(not(target_os = "android"))]
     let config = device.default_output_config().map_err(|e| failed(e, Problem::NoDevice))?;
     // Canceled while the device took its time to answer.
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
     let channels = config.channels() as usize;
-    log::info!("recognize: capturing {} Hz, {channels} channels, {}", config.sample_rate(), config.sample_format());
-    let _ = tx.send(Event::Rate(config.sample_rate(), channels));
+    let _ = tx.send(Event::Rate(config.sample_rate()));
 
     fn build<T: SizedSample>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, tx: &Tx) -> Result<cpal::Stream, cpal::Error>
     where
@@ -120,8 +130,7 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
         .spawn()
         .map_err(|e| failed(format!("parec: {e}"), Problem::Unsupported))?;
     let mut out = child.stdout.take().ok_or(Problem::Unsupported)?;
-    log::info!("recognize: capturing {rate} Hz, 1 channel, f32");
-    let _ = tx.send(Event::Rate(rate, 1));
+    let _ = tx.send(Event::Rate(rate));
     let audio = tx.clone();
     // Reads until parec is gone: 50 ms at a time.
     let reader = std::thread::spawn(move || {
@@ -147,12 +156,12 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     let _ = reader.join();
     done
 }
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 fn run(_stop: &AtomicBool, _tx: &Tx) -> Result<(), Problem> {
     Err(Problem::Unsupported)
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
 fn failed(e: impl std::fmt::Display, p: Problem) -> Problem {
     log::warn!("recognize: capture: {e}");
     p
@@ -160,7 +169,7 @@ fn failed(e: impl std::fmt::Display, p: Problem) -> Problem {
 
 /// Interleaved frames as mono: the front left and right, which is where stereo music plays
 /// on a surround output too (rodio's mono would keep the left alone).
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
 fn mono<T: Copy>(data: &[T], channels: usize) -> Vec<f32>
 where
     f32: cpal::FromSample<T>,
@@ -190,15 +199,15 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
-        let (mut rate, mut channels, mut samples) = (0, 0, 0);
+        let (mut rate, mut samples) = (0, 0);
         while let Ok(e) = rx.try_recv() {
             match e {
-                Event::Rate(r, c) => (rate, channels) = (r, c),
+                Event::Rate(r) => rate = r,
                 Event::Audio(a) => samples += a.len(),
                 Event::Failed(p) => panic!("{p:?}"),
             }
         }
-        println!("{samples} samples at {rate} Hz from {channels} channels");
+        println!("{samples} samples at {rate} Hz");
         assert!(rate > 0 && samples as u32 > rate / 2, "{samples} samples at {rate} Hz");
     }
 

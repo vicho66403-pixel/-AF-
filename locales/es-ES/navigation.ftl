@@ -9,24 +9,29 @@ nav-liked-songs = Canciones que te gustan
 nav-albums = Álbumes
 nav-artists = Artistas
 nav-podcasts = Pódcasts
+nav-popular-podcasts = Pódcasts populares
+nav-discover-podcasts = Explorar programas
+nav-podcast-episodes = Episodios de pódcast
+nav-saved-podcasts = Programas guardados
+nav-podcasts-unavailable = No se pudieron cargar los pódcasts en este momento.
+nav-retry = Reintentar
+nav-music = Música
 nav-history = Historial
 nav-uploads = Subidas
 nav-listen-together = Escuchar juntos
 nav-expand-sidebar = Expandir barra lateral
-nav-resize-sidebar = Cambiar el tamaño de la barra lateral
 nav-sign-in = Iniciar sesión
 nav-sign-in-playlists = Inicia sesión para ver tus listas
 nav-playlists-failed = No se pudieron cargar tus listas
 nav-load-failed = No se pudo cargar esta página
-# Heading over the page while YouTube Music can't be reached.
-nav-offline = Estás sin conexión
-# The same, when a proxy is set: the proxy may be what's down.
-nav-offline-proxy = No se puede conectar
 nav-empty = Aún no hay nada
 nav-back = Atrás
 nav-forward = Adelante
 nav-refresh = Actualizar
 nav-refresh-shortcut = Actualizar (F5)
+nav-search = Buscar
+nav-search-prompt = ¿Qué quieres escuchar?
+nav-browse-music = Música
 nav-search-music = Busca canciones, álbumes y artistas
 nav-search-podcasts = Busca canciones, álbumes, artistas y pódcasts
 nav-clear-search = Borrar búsqueda
@@ -39,7 +44,6 @@ link-open-album = Abrir este álbum
 link-open-playlist = Abrir esta lista
 link-open-artist = Abrir este artista
 link-queue-hint = Mayús+Intro lo añade a la cola
-
 nav-remove-recent-search = Quitar de las búsquedas recientes
 nav-new-releases-for-you = Novedades para ti
 nav-new-releases = Novedades populares
@@ -51,10 +55,10 @@ nav-no-upload-results = No hay resultados en tus subidas
 nav-songs = Canciones
 nav-videos = Vídeos
 nav-more-songs = Más canciones
-nav-more-releases = Más lanzamientos
 nav-episodes = Episodios
 nav-top-result = Mejor resultado
 nav-show-all = Mostrar todo
+nav-show-more = Mostrar más
 nav-albums-singles = Álbumes y sencillos
 nav-from-library = De tu biblioteca
 nav-featured-on = Aparece en
@@ -64,8 +68,15 @@ nav-upload-music = Subir música
 nav-upload-drop = También puedes arrastrar archivos de audio a la ventana. MP3, M4A, FLAC, OGG y WMA.
 nav-no-uploads = Aún no hay subidas
 nav-open-folder = Abrir carpeta
-nav-kept-playlists = Listas guardadas
-nav-all-downloads = Todas las descargas
-nav-offline-track-missing = Archivo no disponible
 nav-offline-downloads = Canciones guardadas en este equipo. Se reproducen desde el archivo, sin conexión y sin iniciar sesión.
-nav-no-downloads = Aún no hay descargas. Descarga una canción desde su menú ⋮, o un álbum o lista completos desde su página.
+nav-no-downloads = Aún no hay descargas. Descarga una canción desde su menú ⋯, o un álbum o lista completos desde su página.
+nav-downloaded-groups = Álbumes y listas
+nav-no-downloaded-groups = Descarga un álbum o una lista desde su página para verlo aquí. Las descargas individuales están en Canciones.
+nav-save-download-group = Guardar como grupo
+nav-downloaded-album-tracks = { $count ->
+    [one] 1 canción descargada
+   *[other] { $count } canciones descargadas
+}
+nav-app-menu = Menú de la app
+
+nav-no-album = Canciones sin álbum

@@ -253,6 +253,7 @@
       "row_px": 32,
       "hover": 0.15,
       "alpha": 0.1,
+      "row_radius": 8,
       "separator": 0.1,
       "icon_right": true,
       "shadow": [

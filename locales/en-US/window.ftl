@@ -19,10 +19,6 @@ window-system-titlebar = System's
 window-app-titlebar = ytm-rs's
 window-minimize = Minimize
 window-maximize = Maximize
-# macOS menu bar: the app menu's item that opens Settings, the Window menu and its Close.
-window-mac-settings = Settings…
-window-mac-window = Window
-window-mac-close = Close
 window-restore = Restore
 window-tray-hide = Hide YT Music
 window-tray-show = Show YT Music
@@ -55,12 +51,15 @@ window-keyboard-volume-up = Volume up
 window-keyboard-volume-down = Volume down
 widget-pin-playlist = Pin playlist
 widget-unpin-playlist = Unpin playlist
-widget-pin-speed-dial = Pin to Listen again
-widget-unpin-speed-dial = Unpin from Listen again
 widget-show-in-folder = Show in folder
-widget-delete-download = Delete from downloads folder
 palette-pages = Pages
 palette-actions = Actions
 palette-title = Command palette
 palette-search = Search pages, settings, playlists and actions
 palette-search-for = Search for “{ $query }”
+
+### Android
+android-cookies-missing = No signed-in session in that text
+android-spotify-window-failed = Couldn't open the Spotify sign-in window
+android-no-file-picker = Choosing files isn't available on Android yet
+android-downloading = Downloading songs

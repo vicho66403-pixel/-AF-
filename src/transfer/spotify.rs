@@ -48,10 +48,6 @@ pub struct Track {
     /// Length in seconds, when Spotify gives one.
     #[serde(default)]
     pub duration: Option<u32>,
-    /// `spotify:track:…` (`spotify:local:…` for a file), which tells one song from another
-    /// when a synced playlist is read again.
-    #[serde(default)]
-    pub uri: Option<String>,
 }
 
 impl Track {
@@ -62,8 +58,6 @@ impl Track {
 
 pub struct Playlist {
     pub name: String,
-    /// The cover, about 64 px (none for Liked Songs).
-    pub art: Option<String>,
     pub tracks: Vec<Track>,
     /// Removed songs, podcast episodes and other items with no title or artist.
     pub skipped: usize,
@@ -111,6 +105,56 @@ impl Source {
     }
 }
 
+/// Pick a Spotify playlist URL out of a system share, including a message with a title.
+#[cfg(target_os = "android")]
+pub fn shared_playlist_link(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|part| {
+        let part = part.trim_matches(['(', ')', '<', '>', '[', ']', '"', ',', '.']);
+        let url = public_link(part)?;
+        match Source::parse(url.as_str()) {
+            Ok(Source::Playlist(id)) => Some(format!("https://open.spotify.com/playlist/{id}")),
+            _ => short_link(part).map(|url| url.to_string()),
+        }
+    })
+}
+
+fn public_link(text: &str) -> Option<url::Url> {
+    let url = url::Url::parse(text).ok()?;
+    (url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && matches!(url.host_str(), Some("open.spotify.com" | "www.open.spotify.com" | "spotify.link")))
+        .then_some(url)
+}
+
+pub(super) fn short_link(text: &str) -> Option<url::Url> {
+    let url = public_link(text)?;
+    (url.host_str() == Some("spotify.link") && url.path().len() > 1).then_some(url)
+}
+
+pub(super) async fn playlist_id(link: &str) -> Result<String> {
+    let short = short_link(link);
+    let expanded = if let Some(short) = short {
+        let http = crate::proxy::apply(reqwest::Client::builder())
+            .user_agent(UA)
+            .timeout(std::time::Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() < 5 && public_link(attempt.url().as_str()).is_some() {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()?;
+        let response = http.get(short).send().await?.error_for_status()?;
+        response.url().to_string()
+    } else {
+        link.to_owned()
+    };
+    match Source::parse(&expanded)? {
+        Source::Playlist(id) => Ok(id),
+        Source::Liked => bail!(crate::tr!("transfer-error-not-spotify-playlist")),
+    }
+}
+
 /// A playlist in the user's library, as the source list shows it.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -147,7 +191,7 @@ impl Client {
     pub async fn connect(sp_dc: Option<&str>, data_dir: &Path) -> Result<Self> {
         let http = crate::proxy::apply(reqwest::Client::builder())
             .user_agent(UA)
-            .connect_timeout(crate::proxy::CONNECT)
+            .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(20))
             .build()?;
 
@@ -170,10 +214,12 @@ impl Client {
             .context("open.spotify.com has no web-player bundle")?
             .to_owned();
 
-        // The access token, client token and query hashes don't depend on each other.
-        let (token, hashes) = tokio::try_join!(access_token(&http, sp_dc, &device_id), query_hashes(&http, &bundle, data_dir))?;
-        let (access_token, client_id) = token;
-        let client_token = client_token(&http, &client_version, &client_id, &device_id).await?;
+        let tokens = async {
+            let (access_token, client_id) = access_token(&http, sp_dc, &device_id).await?;
+            let client_token = client_token(&http, &client_version, &client_id, &device_id).await?;
+            Ok::<_, anyhow::Error>((access_token, client_token))
+        };
+        let ((access_token, client_token), hashes) = tokio::try_join!(tokens, query_hashes(&http, &bundle, data_dir))?;
         Ok(Self { http, access_token, client_token, client_version, hashes })
     }
 
@@ -209,42 +255,45 @@ impl Client {
     }
 
     /// The signed-in user's name and their playlists, Liked Songs first.
-    pub async fn account(&self) -> Result<Account> {
-        let (profile, library) = tokio::join!(self.query("profileAttributes", json!({})), self.library());
-        let name = profile.ok().and_then(|p| p["data"]["me"]["profile"]["name"].as_str().map(str::to_owned)).unwrap_or_default();
-        // The Web API lists the same playlists if the library query ever changes shape.
-        let mut library = match library {
-            Ok(l) if !l.is_empty() => l,
-            other => {
-                if let Err(e) = &other {
-                    log::warn!("spotify libraryV3: {e:#}; trying the Web API");
-                }
-                match self.web_api_playlists().await {
-                    Ok(l) => l,
-                    Err(e) => {
-                        log::warn!("spotify /me/playlists: {e:#}");
-                        other?
+    pub async fn account(&self, on_first_page: impl Fn(&[Entry])) -> Result<Account> {
+        let (profile, library) = tokio::join!(self.query("profileAttributes", json!({})), async {
+            // The Web API lists the same playlists if the library query ever changes shape.
+            let mut library = match self.library(&on_first_page).await {
+                Ok(l) if !l.is_empty() => l,
+                other => {
+                    if let Err(e) = &other {
+                        log::warn!("spotify libraryV3: {e:#}; trying the Web API");
+                    }
+                    match self.web_api_playlists(&on_first_page).await {
+                        Ok(l) => l,
+                        Err(e) => {
+                            log::warn!("spotify /me/playlists: {e:#}");
+                            other?
+                        }
                     }
                 }
+            };
+            if !library.iter().any(|e| e.source == Source::Liked) {
+                let count = self
+                    .query("fetchLibraryTracks", json!({"offset": 0, "limit": 1}))
+                    .await
+                    .ok()
+                    .and_then(|b| b["data"]["me"]["library"]["tracks"]["totalCount"].as_u64())
+                    .map(|c| c as usize);
+                library.insert(0, Entry { source: Source::Liked, name: crate::tr!("transfer-liked-songs").to_owned(), owner: String::new(), count, art: None });
             }
-        };
-        if !library.iter().any(|e| e.source == Source::Liked) {
-            let count = self
-                .query("fetchLibraryTracks", json!({"offset": 0, "limit": 1}))
-                .await
-                .ok()
-                .and_then(|b| b["data"]["me"]["library"]["tracks"]["totalCount"].as_u64())
-                .map(|c| c as usize);
-            library.insert(0, Entry { source: Source::Liked, name: crate::tr!("transfer-liked-songs").to_owned(), owner: String::new(), count, art: None });
-        }
-        Ok(Account { name, library })
+            Ok::<_, anyhow::Error>(library)
+        });
+        let name = profile.ok().and_then(|p| p["data"]["me"]["profile"]["name"].as_str().map(str::to_owned)).unwrap_or_default();
+        Ok(Account { name, library: library? })
     }
 
-    async fn web_api_playlists(&self) -> Result<Vec<Entry>> {
+    async fn web_api_playlists(&self, on_first_page: &impl Fn(&[Entry])) -> Result<Vec<Entry>> {
         let mut out = Vec::new();
         let mut url = Some("https://api.spotify.com/v1/me/playlists?limit=50".to_owned());
         while let Some(u) = url.take() {
             let page: Value = self.http.get(&u).bearer_auth(&self.access_token).send().await?.error_for_status()?.json().await?;
+            let was_empty = out.is_empty();
             for p in page["items"].as_array().into_iter().flatten() {
                 let (Some(id), Some(name)) = (p["id"].as_str(), p["name"].as_str()) else { continue };
                 out.push(Entry {
@@ -255,12 +304,15 @@ impl Client {
                     art: p["images"].as_array().and_then(|i| i.last()).and_then(|i| i["url"].as_str()).map(str::to_owned),
                 });
             }
+            if was_empty && !out.is_empty() {
+                on_first_page(&out);
+            }
             url = page["next"].as_str().map(str::to_owned);
         }
         Ok(out)
     }
 
-    async fn library(&self) -> Result<Vec<Entry>> {
+    async fn library(&self, on_first_page: &impl Fn(&[Entry])) -> Result<Vec<Entry>> {
         let page = |offset: usize| async move {
             let variables = json!({
                 "filters": ["Playlists"], "order": null, "textFilter": null, "features": ["LIKED_SONGS"],
@@ -274,14 +326,18 @@ impl Client {
         };
         let first = page(0).await?;
         let total = first["totalCount"].as_u64().unwrap_or(0) as usize;
-        let mut items: Vec<Value> = first["items"].as_array().cloned().unwrap_or_default();
-        let rest: Vec<Value> = stream::iter((LIBRARY_PAGE..total).step_by(LIBRARY_PAGE)).map(page).buffered(4).try_collect().await?;
-        for mut p in rest {
-            if let Value::Array(more) = p["items"].take() {
-                items.extend(more);
+        let mut rest = stream::iter((LIBRARY_PAGE..total).step_by(LIBRARY_PAGE)).map(page).buffered(4);
+        let mut next = Some(first);
+        let mut entries = Vec::new();
+        while let Some(p) = next {
+            let was_empty = entries.is_empty();
+            entries.extend(p["items"].as_array().into_iter().flatten().filter_map(|i| library_entry(&i["item"])));
+            if was_empty && !entries.is_empty() {
+                on_first_page(&entries);
             }
+            next = rest.try_next().await?;
         }
-        Ok(items.iter().filter_map(|i| library_entry(&i["item"])).collect())
+        Ok(entries)
     }
 
     async fn page(&self, id: &str, offset: usize, limit: usize) -> Result<Value> {
@@ -289,7 +345,7 @@ impl Client {
         let body = self.query("fetchPlaylist", variables).await?;
         let playlist = &body["data"]["playlistV2"];
         if playlist.is_null() || playlist["__typename"] == "NotFound" {
-            return Err(anyhow::Error::new(NotFound));
+            bail!(crate::tr!("transfer-error-playlist-not-found"));
         }
         Ok(playlist.clone())
     }
@@ -336,14 +392,13 @@ impl Client {
                 items.extend(page);
             }
         }
-        to_playlist(crate::tr!("transfer-liked-songs").to_owned(), None, &items)
+        to_playlist(crate::tr!("transfer-liked-songs").to_owned(), &items)
     }
 
     /// The whole playlist: one page for the name and total, then every other page at once.
     pub async fn playlist(&self, id: &str, on_progress: impl Fn(usize, usize)) -> Result<Playlist> {
         let first = self.page(id, 0, PAGE).await?;
         let name = first["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("Spotify returned no playlist name")?.to_owned();
-        let cover = first["images"]["items"].as_array().and_then(|i| i.first()).and_then(|i| art(&i["sources"]));
         let total = first["content"]["totalCount"].as_u64().unwrap_or(0) as usize;
         let mut items: Vec<Value> = first["content"]["items"].as_array().cloned().unwrap_or_default();
         let total = total.max(items.len());
@@ -362,7 +417,7 @@ impl Client {
             .await?;
         pages.sort_by_key(|(offset, _)| *offset);
         items.extend(pages.into_iter().flat_map(|(_, page)| page));
-        to_playlist(name, cover, &items)
+        to_playlist(name, &items)
     }
 }
 
@@ -399,7 +454,7 @@ fn art(sources: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn to_playlist(name: String, art: Option<String>, items: &[Value]) -> Result<Playlist> {
+fn to_playlist(name: String, items: &[Value]) -> Result<Playlist> {
     let mut tracks = Vec::with_capacity(items.len());
     let mut skipped = 0;
     for item in items {
@@ -409,7 +464,7 @@ fn to_playlist(name: String, art: Option<String>, items: &[Value]) -> Result<Pla
         }
     }
     ensure!(!tracks.is_empty(), crate::tr!("transfer-error-no-songs"));
-    Ok(Playlist { name, art, tracks, skipped })
+    Ok(Playlist { name, tracks, skipped })
 }
 
 fn parse_track(item: &Value) -> Option<Track> {
@@ -418,10 +473,9 @@ fn parse_track(item: &Value) -> Option<Track> {
         track = &track["data"];
     }
     let name = track["name"].as_str()?.trim();
-    let uri = track["uri"].as_str().filter(|u| !u.is_empty()).map(str::to_owned);
     if track["__typename"] == "LocalTrack" {
         let artists = split_artists(track["artistName"].as_str().unwrap_or_default());
-        return (!name.is_empty()).then(|| Track { name: name.to_owned(), artists, local: true, art: None, duration: None, uri });
+        return (!name.is_empty()).then(|| Track { name: name.to_owned(), artists, local: true, art: None, duration: None });
     }
     let artists = track["artists"]["items"].as_array().or(track["artists"].as_array())?;
     let artists: Vec<String> = artists
@@ -436,7 +490,7 @@ fn parse_track(item: &Value) -> Option<Track> {
         .into_iter()
         .find_map(Value::as_u64)
         .map(|ms| ((ms + 500) / 1000) as u32);
-    (!name.is_empty() && !artists.is_empty()).then(|| Track { name: name.to_owned(), artists, local: false, art, duration, uri })
+    (!name.is_empty() && !artists.is_empty()).then(|| Track { name: name.to_owned(), artists, local: false, art, duration })
 }
 
 /// A local file's artist field, which lists every artist in one string.
@@ -445,8 +499,8 @@ fn split_artists(s: &str) -> Vec<String> {
 }
 
 async fn access_token(http: &reqwest::Client, sp_dc: Option<&str>, device_id: &str) -> Result<(String, String)> {
-    let ((version, secret), now) = tokio::join!(totp_secret(http), server_time(http));
-    let totp = totp(&secret, now);
+    let (version, secret) = totp_secret(http).await;
+    let totp = totp(&secret, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
     let version = version.to_string();
     let mut cookie = format!("sp_t={device_id}");
     if let Some(sp_dc) = sp_dc {
@@ -481,41 +535,6 @@ impl std::fmt::Display for SignedOut {
 }
 
 impl std::error::Error for SignedOut {}
-
-/// Spotify has no such playlist, or it's private and this isn't its owner.
-#[derive(Debug)]
-pub struct NotFound;
-
-impl std::fmt::Display for NotFound {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(crate::tr!("transfer-error-playlist-not-found"))
-    }
-}
-
-impl std::error::Error for NotFound {}
-
-/// Spotify's clock, as the web player reads it: the code is refused once this computer's
-/// clock is a minute or so off. Falls back to this computer's clock.
-async fn server_time(http: &reqwest::Client) -> u64 {
-    let fetched = async {
-        let body: Value = http
-            .get("https://open.spotify.com/api/server-time")
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        body["serverTime"].as_u64().context("no serverTime")
-    };
-    match fetched.await {
-        Ok(t) => t,
-        Err(e) => {
-            log::warn!("spotify server-time: {e:#}; using this computer's clock");
-            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-        }
-    }
-}
 
 /// The newest web-player TOTP secret, falling back to a known one.
 async fn totp_secret(http: &reqwest::Client) -> (u32, Vec<u8>) {
@@ -693,7 +712,6 @@ mod tests {
         assert!(p.tracks.len() > 20);
         assert!(p.tracks[0].art.is_some());
         assert!(p.tracks.iter().all(|t| t.duration.is_some()), "every song has a length");
-        assert!(p.tracks.iter().all(|t| t.uri.as_deref().is_some_and(|u| u.starts_with("spotify:track:"))), "every song has its id: {:?}", p.tracks[0].uri);
     }
 }
 
@@ -716,7 +734,7 @@ mod library_live {
             let s = it.to_string();
             println!("ITEM {}", &s[..s.len().min(600)]);
         }
-        let acc = c.account().await.unwrap();
+        let acc = c.account(|_| {}).await.unwrap();
         println!("parsed {} entries: {:?}", acc.library.len(), acc.library.iter().take(8).map(|e| &e.name).collect::<Vec<_>>());
     }
 }

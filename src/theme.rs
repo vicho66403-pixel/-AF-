@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 
+pub mod af;
+
 // ------------------------------------------------------------------ colours
 
 /// Base surface under the animated background (seen while it fades in).
@@ -133,7 +135,7 @@ pub fn surface_fill() -> Color32 {
     filed(F_SURFACE).unwrap_or(if light() { Color32::from_rgb(252, 251, 253) } else { Color32::from_rgb(28, 24, 32) })
 }
 
-pub fn luma(c: Color32) -> f32 {
+fn luma(c: Color32) -> f32 {
     0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32
 }
 
@@ -266,7 +268,7 @@ pub fn open_in_editor(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let cmd = std::process::Command::new("open").arg("-t").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = crate::open::url(path);
+    let cmd = std::process::Command::new("xdg-open").arg(path).spawn();
     if let Err(e) = cmd {
         log::warn!("theme file: couldn't open {}: {e}", path.display());
     }
@@ -717,30 +719,10 @@ pub fn panel_radius() -> u8 {
 /// How far a menu's content sits in from its edge.
 pub const MENU_INSET: i8 = 6;
 
-/// Corner radius of menus, dropdowns, tooltips and dialogs: the theme's menu radius, else
-/// its panels', but at least 12 so the rows inside still have a curve of their own.
-pub fn menu_radius() -> u8 {
-    let a = &crate::preset::active().app;
-    a.menu_radius.unwrap_or(a.panel_radius.max(12.0)).clamp(0.0, 32.0) as u8
-}
-
 /// Corner radius of a row or field inside a menu: the menu's less the inset, so the two
 /// curves run parallel instead of the inner one bulging into the corner.
 pub fn menu_item_radius() -> f32 {
-    (menu_radius() as f32 - MENU_INSET as f32).max(0.0)
-}
-
-/// A hovered menu row's corner radius: the theme's own, else [`menu_item_radius`].
-pub fn menu_row_radius() -> f32 {
-    crate::preset::active().app.menu_look.row_radius.map_or_else(menu_item_radius, |r| r.clamp(0.0, 32.0))
-}
-
-/// A corner that is `px` in the default theme, scaled to this theme's menus, so boxes
-/// with no radius setting of their own still look as round or square as the rest.
-pub fn corner(px: f32) -> f32 {
-    /// The default theme's menu radius, which these fixed corners were drawn against.
-    const BASE: f32 = 14.0;
-    (px * menu_radius() as f32 / BASE).round().clamp(0.0, 32.0)
+    (panel_radius() as f32 - MENU_INSET as f32).max(0.0)
 }
 
 /// Strength of card hover zoom/lift.
@@ -859,22 +841,6 @@ pub fn set_anim_speed(ctx: &egui::Context, factor: f32) {
     let factor = if factor >= ANIM_OFF { ANIM_OFF } else { factor.clamp(ANIM_SPEED_RANGE.0, ANIM_SPEED_RANGE.1) };
     if ANIM_SPEED.swap(factor.to_bits(), std::sync::atomic::Ordering::Relaxed) != factor.to_bits() {
         ctx.global_style_mut(egui_timings);
-    }
-}
-
-/// Settings › Appearance › Rubber band scrolling (macOS).
-static RUBBER_BAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Whether a page pulls past its ends and springs back: only on macOS, and only while the
-/// listener leaves it on.
-fn rubber_band() -> bool {
-    cfg!(target_os = "macos") && RUBBER_BAND.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Set whether pages pull past their ends on macOS.
-pub fn set_rubber_band(ctx: &egui::Context, on: bool) {
-    if RUBBER_BAND.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-        ctx.global_style_mut(|s| s.spacing.scroll.kinetic.rubber_band = rubber_band());
     }
 }
 
@@ -1467,6 +1433,7 @@ fn windows_candidates() -> Vec<(&'static str, u32)> {
         ("C:\\Windows\\Fonts\\Nirmala.ttf", 0),
         ("C:\\Windows\\Fonts\\LeelawUI.ttf", 0), // Thai, Lao, Khmer
         ("C:\\Windows\\Fonts\\ebrima.ttf", 0),   // Ethiopic, N'Ko, etc.
+        ("C:\\Windows\\Fonts\\seguiemj.ttf", 0), // emoji (drawn monochrome)
     ]);
     out
 }
@@ -1496,7 +1463,15 @@ const CANDIDATES: &[(&str, u32)] = &[
     ("/System/Library/Fonts/Apple Symbols.ttf", 0),
 ];
 
-#[cfg(all(unix, not(target_os = "macos")))]
+// Keep the device's emoji before the bundled monochrome fallback.
+#[cfg(target_os = "android")]
+const CANDIDATES: &[(&str, u32)] = &[
+    ("/system/fonts/SamsungColorEmoji.ttf", 0),
+    ("/system/fonts/NotoColorEmoji.ttf", 0),
+    ("/system/fonts/NotoColorEmoji-Regular.ttf", 0),
+];
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 const CANDIDATES: &[(&str, u32)] = &[
     ("/usr/share/fonts/noto/NotoSans-Regular.ttf", 0),
     ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
@@ -1505,21 +1480,6 @@ const CANDIDATES: &[(&str, u32)] = &[
     ("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 0),
     ("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", 0),
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
-];
-
-// Native color emoji fonts, after the other fallbacks: these keep drawing the plain symbols
-// they share (♥ ▶ ✔), and epaint (vendor/epaint, family.rs) picks a color font only for
-// emoji (😀, ❤️, 1️⃣). egui's bundled monochrome emoji stay the last resort.
-#[cfg(windows)]
-const COLOR_EMOJI: &[&str] = &["C:\\Windows\\Fonts\\seguiemj.ttf"];
-#[cfg(target_os = "macos")]
-const COLOR_EMOJI: &[&str] = &["/System/Library/Fonts/Apple Color Emoji.ttc"];
-#[cfg(all(unix, not(target_os = "macos")))]
-const COLOR_EMOJI: &[&str] = &[
-    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
-    "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
-    "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
-    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
 ];
 
 /// Ascent and line height in em, as egui lays text out (skrifa's metrics: OS/2 typo
@@ -1556,8 +1516,12 @@ fn font_data(face: Face, y_offset_factor: f32) -> FontData {
 ///
 /// `others`: what else the theme names, beyond what's bundled and `ui_font`.
 pub fn install_fonts(ctx: &egui::Context, ui_font: &str, others: &[&str]) {
+    // egui re-exports epaint; the Android dependency enables its color glyphs.
+    #[cfg(target_os = "android")]
+    use epaint as _;
+
     load_choice(ui_font, others);
-    let ui_key = font_key(ui_font);
+    let ui_key = if af::ACTIVE { "inter" } else { font_key(ui_font) };
     // Installing rebuilds the font atlas; most themes share a UI font, so skip repeats.
     static INSTALLED: std::sync::Mutex<Option<(&'static str, String, Vec<String>)>> = std::sync::Mutex::new(None);
     let loaded = CHOICE.read().unwrap().as_ref().map(|c| c.name.clone()).unwrap_or_default();
@@ -1590,9 +1554,7 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: &str, others: &[&str]) {
         std::array::from_fn(|w| {
             candidates
                 .iter()
-                .copied()
-                .chain(COLOR_EMOJI.iter().map(|&path| (path, 0)))
-                .filter_map(|(path, index)| {
+                .filter_map(|&(path, index)| {
                     let heavy = (w > 0).then(|| HEAVIER.iter().find(|(base, _)| *base == path)).flatten().map(|(_, v)| v[w - 1]);
                     let mapped = |(p, i): (&str, u32)| map(p).map(|bytes| (format!("sys:{p}#{i}"), Face { bytes, index: i, wght: None, opsz: None }));
                     heavy.and_then(mapped).or_else(|| mapped((path, index)))
@@ -1665,6 +1627,13 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: &str, others: &[&str]) {
             let inter = defs.families[&FontFamily::Name(format!("inter-{w}").into())].clone();
             defs.families.insert(FontFamily::Name(format!("{slot}-{w}").into()), inter);
         }
+    }
+    if af::ACTIVE {
+        let family = FontFamily::Name(af::FONT.into());
+        defs.font_data.insert(af::FONT.to_owned(), Arc::new(FontData::from_static(af::BARLOW)));
+        let mut headings = vec![af::FONT.to_owned()];
+        headings.extend(defs.families[&FontFamily::Name("inter-2".into())].iter().cloned());
+        defs.families.insert(family, headings);
     }
     // The same bytes get the same `Arc` on every install, so comparing these definitions
     // with the installed ones is a pointer check per font instead of reading every file.
@@ -1746,13 +1715,18 @@ pub fn install_style(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(14.0, 7.0);
         s.spacing.menu_margin = egui::Margin::same(MENU_INSET);
         s.spacing.scroll = egui::style::ScrollStyle::floating();
+        // A flicked list carries further on a phone, where egui's glide felt dragged.
+        if cfg!(target_os = "android") {
+            s.spacing.scroll.kinetic.decay_time = 1.4;
+        }
         // egui fades a scrolled list's edges in its own panel colour, square: over the app's
         // own backgrounds that's a dark band, showing at the corners of a rounded row.
         s.spacing.scroll.fade.strength = 0.0;
-        // Outside macOS a page stops at its ends instead of pulling past them and springing
-        // back (#190). On macOS it springs back, as the system's scrolling does, while the
-        // listener's setting is on (#831).
-        s.spacing.scroll.kinetic.rubber_band = rubber_band();
+        // A page stops at its ends under a finger, as it does under the wheel and the
+        // touchpad, instead of pulling past them and springing back (#190). Not on macOS:
+        // there the trackpad's scrolling reaches egui untouched, and egui stretches it
+        // past the ends as macOS itself does. Macs have no touch screens.
+        s.spacing.scroll.kinetic.rubber_band = cfg!(target_os = "macos");
         if crate::preset::active().app.hide_scrollbars {
             let bar = &mut s.spacing.scroll;
             (bar.dormant_handle_opacity, bar.active_handle_opacity, bar.interact_handle_opacity) = (0.0, 0.0, 0.0);
@@ -1782,18 +1756,18 @@ fn visuals() -> egui::Visuals {
     v.window_fill = surface_fill();
     v.extreme_bg_color = glass(0.08);
     v.override_text_color = Some(text());
-    v.selection.bg_fill = with_alpha(RED, if light() { 0.3 } else { 0.5 });
+    v.selection.bg_fill = with_alpha(if af::ACTIVE { af::SIGNAL } else { RED }, if light() { 0.3 } else { 0.5 });
     v.hyperlink_color = text();
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     let pr = egui::CornerRadius::same(p.app.panel_radius.clamp(0.0, 32.0) as u8);
     v.window_corner_radius = pr;
-    v.menu_corner_radius = egui::CornerRadius::same(menu_radius());
+    v.menu_corner_radius = p.app.menu_radius.map_or(pr, |r| egui::CornerRadius::same(r.clamp(0.0, 32.0) as u8));
     v.window_stroke = egui::Stroke::new(1.0, if p.app.menu_border > 0.0 { with_alpha(if light() { Color32::BLACK } else { Color32::WHITE }, p.app.menu_border) } else { glass(0.08) });
     v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: shade(if light() { 0.16 } else { 0.5 }) };
     if let Some([y, blur, a]) = p.app.menu_look.shadow {
         v.popup_shadow = egui::epaint::Shadow { offset: [0, y as i8], blur: blur.min(255.0) as u8, spread: 0, color: shade(a) };
     }
-    let r = egui::CornerRadius::same(p.chrome.radius.clamp(2.0, 28.0) as u8);
+    let r = egui::CornerRadius::same(p.chrome.radius.clamp(if af::ACTIVE { 10.0 } else { 2.0 }, 28.0) as u8);
     for (w, fill) in [
         (&mut v.widgets.inactive, glass(0.08)),
         (&mut v.widgets.hovered, glass(0.14)),
@@ -1913,22 +1887,6 @@ mod tests {
         assert_eq!(pulled_past_top(true), 0.0);
         // egui's own default does, which is what the app turns off.
         assert!(pulled_past_top(false) > 10.0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn rubber_band_scrolling_follows_its_setting() {
-        let ctx = egui::Context::default();
-        let stretches = |ctx: &egui::Context| ctx.global_style().spacing.scroll.kinetic.rubber_band;
-        install_style(&ctx);
-        assert!(stretches(&ctx));
-        set_rubber_band(&ctx, false);
-        assert!(!stretches(&ctx));
-        // A theme change installs the style again, and the setting holds through it.
-        install_style(&ctx);
-        assert!(!stretches(&ctx));
-        set_rubber_band(&ctx, true);
-        assert!(stretches(&ctx));
     }
 
     #[cfg(target_os = "linux")]

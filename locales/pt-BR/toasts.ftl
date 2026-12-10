@@ -6,9 +6,8 @@ likes-removed = { $count ->
    *[other] Removidas { $count } curtidas
 }
 
-# An AirPlay or Chromecast speaker picked as the output device wouldn't play; the music
-# stays on this computer. { $reason } is one of the airplay- or cast- lines below,
-# starting in lower case.
+# An AirPlay speaker picked as the output device wouldn't play; the music stays on this
+# computer. { $reason } is one of the airplay- lines below, starting in lower case.
 airplay-couldnt-play = Não foi possível tocar em { $name }: { $reason }
 airplay-unreachable = não deu para alcançar
 airplay-busy = está ocupado tocando de outro aparelho
@@ -21,11 +20,6 @@ airplay-clock-ports-linux = o relógio dele usa as portas UDP 319 e 320, que o L
 airplay-failed = algo deu errado
 # The AirPlay speaker playing hung up (turned off, or another device took it over).
 airplay-lost = O alto-falante AirPlay caiu
-# Why a Chromecast (Google Cast) speaker wouldn't play, as the airplay- lines above.
-cast-refused = não inicia a reprodução (se estiver em um par estéreo ou grupo, escolha esse grupo)
-cast-unreachable = não conseguiu alcançar este computador (um firewall pode estar bloqueando)
-# The Chromecast speaker playing hung up (turned off, or another device took it over).
-cast-lost = Conexão com o alto-falante Chromecast perdida
 
 ## Recognize song: the card by the player bar while it listens to what the computer
 ## plays, and with what Shazam heard.
@@ -37,6 +31,9 @@ recognize-song = Reconhecer música
 recognize-experimental = Experimental
 recognize-waiting = Esperando som…
 recognize-waiting-line = Toque a música em outro app
+recognize-waiting-line-android = Aproxime o celular da música
+recognize-no-microphone = Permita o microfone e tente de novo
+recognize-nothing-heard = Não ouvi nada
 recognize-listening = Ouvindo…
 recognize-listening-line = Dá para ouvir, deixe tocando
 recognize-identifying = Identificando…

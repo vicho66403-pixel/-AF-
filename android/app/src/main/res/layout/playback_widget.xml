@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_surface" android:clipToOutline="true">
+    <LinearLayout android:id="@+id/info" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="horizontal" android:layoutDirection="ltr" android:baselineAligned="false">
+        <FrameLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent">
+            <ImageView android:id="@+id/cover" android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="centerCrop" android:src="@drawable/widget_fallback" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                android:gravity="bottom" android:orientation="vertical" android:background="@drawable/widget_shade"
+                android:paddingHorizontal="14dp" android:paddingTop="4dp" android:paddingBottom="54dp">
+                <TextView android:id="@+id/track" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/widget_brand" android:textStyle="bold" android:textSize="20sp" android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false" android:textColor="#FFFFFF" android:maxLines="2" android:ellipsize="end" />
+                <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/widget_open" android:textSize="12sp" android:textColor="#F2FFFFFF"
+                    android:includeFontPadding="false" android:layout_marginTop="2dp" android:maxLines="1" android:ellipsize="end" />
+            </LinearLayout>
+        </FrameLayout>
+        <LinearLayout android:id="@+id/lyric_panel" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:background="#24232A" android:orientation="vertical"
+            android:gravity="center_vertical" android:paddingHorizontal="14dp" android:paddingTop="8dp" android:paddingBottom="50dp">
+            <TextView android:id="@+id/lyric_line" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/widget_idle" android:textSize="17sp" android:textStyle="bold" android:textColor="#FFFFFF"
+                android:includeFontPadding="false" android:maxLines="4" android:ellipsize="end" />
+            <TextView android:id="@+id/lyric_next" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="5dp" android:textSize="12sp" android:textColor="#CEFFFFFF" android:visibility="gone"
+                android:includeFontPadding="false" android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="50dp" android:layout_gravity="bottom"
+        android:paddingHorizontal="8dp" android:paddingBottom="2dp" android:orientation="horizontal" android:gravity="center_vertical">
+            <ImageButton android:id="@+id/previous" android:layout_width="48dp" android:layout_height="48dp"
+                android:src="@drawable/widget_previous" android:background="@android:color/transparent"
+                android:contentDescription="@string/widget_previous" />
+            <ImageButton android:id="@+id/toggle" android:layout_width="48dp" android:layout_height="48dp"
+                android:src="@drawable/widget_play" android:background="@drawable/widget_accent"
+                android:contentDescription="@string/widget_play" />
+            <ImageButton android:id="@+id/next" android:layout_width="48dp" android:layout_height="48dp"
+                android:src="@drawable/widget_next" android:background="@android:color/transparent"
+                android:contentDescription="@string/widget_next" />
+            <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+            <ImageButton android:id="@+id/save" android:layout_width="48dp" android:layout_height="48dp"
+                android:src="@drawable/widget_heart" android:background="@android:color/transparent"
+                android:contentDescription="@string/widget_save" />
+    </LinearLayout>
+</FrameLayout>

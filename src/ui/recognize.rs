@@ -134,8 +134,8 @@ pub(super) fn tick(app: &mut App, ctx: &egui::Context) {
 }
 
 /// What it found plays, if it paused ours (and no jam started meanwhile); else ours plays
-/// again. A guess doesn't play: without a sure match, the card shows what Shazam named, with
-/// a search for it, and no song to play. The search for what Shazam named opens too.
+/// again. A guess doesn't play: without a sure match, the card shows YouTube Music's top hit
+/// to play, as itself. The search for what Shazam named opens too.
 fn answer(app: &mut App, phase: Phase, now: f64) {
     app.recognizing.answered = Some(now);
     let ours = app.recognizing.paused.take().is_some() && !app.jam.active();
@@ -145,7 +145,7 @@ fn answer(app: &mut App, phase: Phase, now: f64) {
             // Explicit ones hidden: it wouldn't play, so ours does.
             Some(t).filter(|t| !(app.hide_explicit && t.explicit))
         }
-        Phase::Unsure(h) => {
+        Phase::Unsure(h, _) => {
             app.actions.push(Action::Go(Page::Search(format!("{} {}", h.title, h.artist))));
             None
         }
@@ -233,7 +233,7 @@ pub(super) fn inline(app: &mut App, ctx: &egui::Context) {
 
 /// What the card shows.
 struct View {
-    /// What it found, sure of it.
+    /// What it found (or the top hit for what Shazam heard).
     track: Option<Track>,
     title: String,
     line: String,
@@ -251,14 +251,14 @@ struct View {
 fn view(app: &App) -> Option<View> {
     let phase = app.recognize.phase()?;
     let track = match &phase {
-        Phase::Found(t) => Some((**t).clone()),
+        Phase::Found(t) | Phase::Unsure(_, Some(t)) => Some((**t).clone()),
         _ => None,
     };
     let (title, line): (String, String) = match (&phase, &track) {
         // What Play and Add to playlist would take, not what Shazam named.
         (_, Some(t)) => (t.title.clone(), t.artist_line()),
-        (Phase::Unsure(h), _) => (h.title.clone(), h.artist.clone()),
-        (Phase::Listening { hearing: false }, _) => (tr!("recognize-waiting").into(), tr!("recognize-waiting-line").into()),
+        (Phase::Unsure(h, _), _) => (h.title.clone(), h.artist.clone()),
+        (Phase::Listening { hearing: false }, _) => (tr!("recognize-waiting").into(), if cfg!(target_os = "android") { tr!("recognize-waiting-line-android") } else { tr!("recognize-waiting-line") }.into()),
         (Phase::Listening { hearing: true }, _) => (tr!("recognize-listening").into(), tr!("recognize-listening-line").into()),
         (Phase::Identifying, _) => (tr!("recognize-identifying").into(), tr!("recognize-identifying-line").into()),
         (Phase::Failed(p), _) => (tr!("recognize-failed").into(), problem(p)),
@@ -452,6 +452,8 @@ fn problem(p: &Problem) -> String {
         Problem::Unsupported => tr!("recognize-unsupported").into(),
         Problem::HeadsetOutput => tr!("recognize-headset-output").into(),
         Problem::NoDevice => tr!("recognize-no-device").into(),
+        Problem::NoMicrophone => tr!("recognize-no-microphone").into(),
+        Problem::NothingPlaying if cfg!(target_os = "android") => tr!("recognize-nothing-heard").into(),
         Problem::NothingPlaying => tr!("recognize-nothing-playing").into(),
         Problem::DeviceChanged => tr!("recognize-device-changed").into(),
         Problem::Offline => tr!("recognize-offline").into(),

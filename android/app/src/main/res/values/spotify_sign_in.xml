@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spotify_sign_in_title">Sign in to Spotify</string>
+    <string name="spotify_sign_in_close">Close</string>
+    <string name="spotify_sign_in_retry">Try again</string>
+    <string name="spotify_sign_in_loading">Loading Spotify…</string>
+    <string name="spotify_sign_in_use_spotify">Use your Spotify email or a sign-in code in this window.</string>
+    <string name="spotify_sign_in_load_failed">Couldn’t load Spotify’s sign-in page.</string>
+</resources>

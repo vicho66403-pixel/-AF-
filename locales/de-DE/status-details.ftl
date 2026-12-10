@@ -3,7 +3,6 @@
 status-upload-complete = Upload abgeschlossen ({ $count }). Die Verarbeitung durch YouTube Music kann eine Minute dauern.
 status-upload-failed = Upload fehlgeschlagen: { $details }
 status-upload-partial = Hochgeladen: { $count }. Fehlgeschlagen: { $details }
-status-upload-duplicate = { $name } (bereits in deinen Uploads)
 status-waiting-transfer = Warte auf die Übertragung zu den gelikten Titeln…
 status-liking-progress = Likes werden gesetzt: { $done } von { $total }…
 status-unliking-progress = Likes werden entfernt: { $done } von { $total }…
@@ -40,7 +39,6 @@ status-episodes = { $count ->
     [one] { $count } Folge
    *[other] { $count } Folgen
 }
-# { $shown } is { $count } written short: "1.2M".
 status-plays = { $count ->
     [one] { $shown } Wiedergabe
    *[other] { $shown } Wiedergaben

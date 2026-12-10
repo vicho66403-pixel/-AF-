@@ -7,12 +7,11 @@
 //! Progress is saved as it goes, so quitting or losing the connection never repeats work.
 
 pub mod spotify;
-pub mod sync;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -104,7 +103,6 @@ pub enum Decision {
     Skip,
 }
 
-#[derive(Clone)]
 pub struct Summary {
     pub added: usize,
     /// Songs that matched the same YouTube Music song as an earlier one.
@@ -147,14 +145,6 @@ pub struct Job {
     liked: usize,
     /// The review is done; a resumed transfer goes straight to adding.
     reviewed: bool,
-    /// The Spotify playlist's cover.
-    art: Option<String>,
-    /// Keep the playlist in sync once it's made (see [`sync`]).
-    pub sync: bool,
-    /// A review of a synced playlist's doubtful songs, not a transfer: the songs are
-    /// these places in its link, and go into the playlist it has.
-    pub review: bool,
-    link_songs: Vec<usize>,
 }
 
 impl Job {
@@ -195,8 +185,15 @@ pub enum Account {
     Unknown,
     SignedOut,
     Loading,
-    SignedIn { name: String, library: Vec<spotify::Entry> },
+    SignedIn { name: String, library: Arc<[spotify::Entry]>, status: LibraryStatus },
     Failed(String),
+}
+
+#[derive(Clone)]
+pub enum LibraryStatus {
+    Loading,
+    Ready,
+    Incomplete,
 }
 
 /// A transfer that stopped part way, from an earlier run.
@@ -217,16 +214,6 @@ pub struct Transfer {
     pub account: Mutex<Account>,
     pub resumable: Mutex<Option<Resumable>>,
     pub lookup: Mutex<Option<Lookup>>,
-    /// Playlists kept in sync with Spotify, and each as its row shows it.
-    links: Mutex<Vec<sync::Link>>,
-    rows: Mutex<Vec<sync::Row>>,
-    /// When they're checked without being asked ([`sync::Auto`]), and whether that's started.
-    auto: std::sync::atomic::AtomicU8,
-    scheduled: AtomicBool,
-    /// What checks have to tell the user, for the next frame to show.
-    notices: Mutex<Vec<String>>,
-    /// The one being checked now (its Spotify key).
-    checking: Mutex<Option<String>>,
     /// Spotify sign-in window open.
     pub signing_in: AtomicBool,
     /// Bumped on every sign-in or sign-out, so a slow account read can't undo a newer one.
@@ -256,8 +243,6 @@ struct Saved {
     liked: usize,
     #[serde(default)]
     reviewed: bool,
-    #[serde(default)]
-    sync: bool,
 }
 
 const SAVED_VERSION: u32 = 1;
@@ -269,12 +254,6 @@ impl Transfer {
             account: Mutex::new(if crate::vault::get(VAULT, data_dir).is_some() { Account::Unknown } else { Account::SignedOut }),
             lookup: Mutex::new(None),
             resumable: Mutex::new(None),
-            links: Mutex::new(Vec::new()),
-            rows: Mutex::new(Vec::new()),
-            auto: Default::default(),
-            scheduled: AtomicBool::new(false),
-            notices: Mutex::new(Vec::new()),
-            checking: Mutex::new(None),
             signing_in: AtomicBool::new(false),
             account_gen: Default::default(),
             cancel: AtomicBool::new(false),
@@ -284,8 +263,6 @@ impl Transfer {
             wake,
         });
         *this.resumable.lock().unwrap() = this.find_resumable();
-        let links = this.load_links();
-        *this.links.lock().unwrap() = links;
         this
     }
 
@@ -318,18 +295,20 @@ impl Transfer {
     pub fn set_cookie(self: &Arc<Self>, sp_dc: Option<String>, rt: &crate::backend::Backend) {
         match sp_dc {
             Some(c) => {
+                let mut account = self.account.lock().unwrap();
                 if let Err(e) = crate::vault::set(VAULT, &self.data_dir, c.as_bytes()) {
-                    *self.account.lock().unwrap() = Account::Failed(crate::tr!("transfer-error-save-sign-in", error = e.to_string()));
+                    self.account_gen.fetch_add(1, Ordering::Relaxed);
+                    *account = Account::Failed(crate::tr!("transfer-error-save-sign-in", error = e.to_string()));
                     return;
                 }
-                self.spotify_signed_in();
-                self.load_account(rt);
+                self.read_account(rt, account, c);
             }
             None => {
+                let mut account = self.account.lock().unwrap();
                 self.account_gen.fetch_add(1, Ordering::Relaxed);
                 crate::vault::delete(VAULT, &self.data_dir);
                 crate::login::forget(&self.spotify_profile());
-                *self.account.lock().unwrap() = Account::SignedOut;
+                *account = Account::SignedOut;
             }
         }
     }
@@ -345,17 +324,35 @@ impl Transfer {
 
     /// Read the signed-in Spotify account and its playlists.
     pub fn load_account(self: &Arc<Self>, rt: &crate::backend::Backend) {
+        let mut account = self.account.lock().unwrap();
         let Some(cookie) = self.cookie() else {
-            *self.account.lock().unwrap() = Account::SignedOut;
+            self.account_gen.fetch_add(1, Ordering::Relaxed);
+            *account = Account::SignedOut;
             return;
         };
-        *self.account.lock().unwrap() = Account::Loading;
+        self.read_account(rt, account, cookie);
+    }
+
+    fn read_account(self: &Arc<Self>, rt: &crate::backend::Backend, mut account: MutexGuard<'_, Account>, cookie: String) {
         let generation = self.account_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        *account = Account::Loading;
+        drop(account);
+
         let this = self.clone();
         rt.spawn(async move {
             let res = async {
                 let client = spotify::Client::connect(Some(&cookie), &this.data_dir).await?;
-                client.account().await
+                client
+                    .account(|entries| {
+                        let mut account = this.account.lock().unwrap();
+                        if this.account_gen.load(Ordering::Relaxed) != generation || !matches!(*account, Account::Loading) {
+                            return;
+                        }
+                        *account = Account::SignedIn { name: String::new(), library: entries.into(), status: LibraryStatus::Loading };
+                        drop(account);
+                        this.wake();
+                    })
+                    .await
             }
             .await;
             let mut account = this.account.lock().unwrap();
@@ -363,14 +360,21 @@ impl Transfer {
                 return; // signed out or in again meanwhile
             }
             *account = match res {
-                Ok(a) => Account::SignedIn { name: a.name, library: a.library },
+                Ok(a) => Account::SignedIn { name: a.name, library: a.library.into(), status: LibraryStatus::Ready },
                 Err(e) if e.is::<spotify::SignedOut>() => {
                     crate::vault::delete(VAULT, &this.data_dir);
                     Account::Failed(e.to_string())
                 }
                 Err(e) => {
                     log::warn!("spotify account: {e:#}");
-                    Account::Failed(crate::tr!("transfer-error-read-library", error = e.to_string()))
+                    match &*account {
+                        Account::SignedIn { name, library, .. } => Account::SignedIn {
+                            name: name.clone(),
+                            library: library.clone(),
+                            status: LibraryStatus::Incomplete,
+                        },
+                        _ => Account::Failed(crate::tr!("transfer-error-read-library", error = e.to_string())),
+                    }
                 }
             };
             drop(account);
@@ -393,25 +397,25 @@ impl Transfer {
             if slot.as_ref().is_some_and(|(l, _)| *l == link) {
                 return;
             }
-            let source = match Source::parse(&link) {
-                Ok(s) => s,
-                Err(e) => {
+            match Source::parse(&link) {
+                Ok(Source::Liked) => {
+                    let entry = spotify::Entry { source: Source::Liked, name: crate::tr!("transfer-liked-songs").into(), owner: String::new(), count: None, art: None };
+                    *slot = Some((link, Some(Ok(entry))));
+                    return;
+                }
+                Err(e) if spotify::short_link(&link).is_none() => {
                     *slot = (!link.is_empty()).then(|| (link, Some(Err(e.to_string()))));
                     return;
                 }
-            };
-            if source == Source::Liked {
-                let entry = spotify::Entry { source, name: crate::tr!("transfer-liked-songs").into(), owner: String::new(), count: None, art: None };
-                *slot = Some((link, Some(Ok(entry))));
-                return;
+                _ => {}
             }
             *slot = Some((link.clone(), None));
         }
         let this = self.clone();
         rt.spawn(async move {
             let res = async {
-                let Source::Playlist(id) = Source::parse(&link)? else { unreachable!() };
-                let client = spotify::Client::connect(this.cookie().as_deref(), &this.data_dir).await?;
+                let id = spotify::playlist_id(&link).await?;
+                let client = this.spotify_client(false).await?;
                 client.playlist_info(&id).await
             }
             .await
@@ -423,6 +427,17 @@ impl Transfer {
             drop(slot);
             this.wake();
         });
+    }
+
+    async fn spotify_client(&self, liked: bool) -> Result<spotify::Client> {
+        let cookie = self.cookie();
+        anyhow::ensure!(cookie.is_some() || !liked, crate::tr!("transfer-error-liked-signed-out"));
+        match spotify::Client::connect(cookie.as_deref(), &self.data_dir).await {
+            Err(error) if !liked && cookie.is_some() && error.is::<spotify::SignedOut>() => {
+                spotify::Client::connect(None, &self.data_dir).await
+            }
+            result => result,
+        }
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -521,17 +536,11 @@ impl Transfer {
 
     /// Start a transfer; `resume` picks up the saved progress for the same source and
     /// destination, otherwise it starts over.
-    /// `sync`: keep the new playlist in sync with Spotify afterwards (a resumed transfer
-    /// keeps what it was started with).
-    pub fn start(self: &Arc<Self>, rt: &crate::backend::Backend, source: Source, dest: Dest, resume: bool, sync: bool) {
-        self.start_with(rt, source, dest, resume, sync, false);
-    }
-
-    fn start_with(self: &Arc<Self>, rt: &crate::backend::Backend, source: Source, dest: Dest, resume: bool, sync: bool, review: bool) {
-        if self.running() || self.checking.lock().unwrap().is_some() {
+    pub fn start(self: &Arc<Self>, rt: &crate::backend::Backend, source: Source, dest: Dest, resume: bool) {
+        if self.running() {
             return;
         }
-        if !resume && !review {
+        if !resume {
             self.forget(&source);
         }
         self.cancel.store(false, Ordering::Relaxed);
@@ -558,10 +567,6 @@ impl Transfer {
             added: 0,
             liked: 0,
             reviewed: false,
-            art: None,
-            sync,
-            review,
-            link_songs: Vec::new(),
         });
         let (this, api) = (self.clone(), rt.api());
         *self.pinned.lock().unwrap() = Some((api.clone(), api.epoch()));
@@ -577,7 +582,7 @@ impl Transfer {
                     }
                     Err(e) => {
                         log::warn!("spotify transfer: {e:#}");
-                        let saved = !job.tracks.is_empty() && !job.review;
+                        let saved = !job.tracks.is_empty();
                         job.phase = Phase::Failed(if saved { crate::tr!("transfer-error-progress-saved", error = e.to_string()) } else { e.to_string() });
                         drop(guard);
                         *this.resumable.lock().unwrap() = this.find_resumable();
@@ -606,8 +611,7 @@ impl Transfer {
         let saved = {
             let guard = self.job.lock().unwrap();
             let Some(j) = guard.as_ref() else { return };
-            // A review's decisions go into the link when it's done, not into a progress file.
-            if j.tracks.is_empty() || j.review {
+            if j.tracks.is_empty() {
                 return;
             }
             Saved {
@@ -622,7 +626,6 @@ impl Transfer {
                 added: j.added,
                 liked: j.liked,
                 reviewed: j.reviewed,
-                sync: j.sync,
             }
         };
         let path = self.path(&Source::parse_key(&saved.key));
@@ -670,23 +673,8 @@ impl Transfer {
 
         // ---- read the Spotify side, or pick up saved progress (for the same destination)
         let dest = self.with_job(|j| j.dest.clone());
-        let review = self.with_job(|j| j.review);
-        match self.load_saved(&source).filter(|s| s.dest == dest && !review) {
-            // A review: the link's doubtful songs, into the playlist it has.
-            _ if review => {
-                let (link, at) = self.review_songs(source.key())?;
-                self.with_job(|j| {
-                    j.name = link.name.clone();
-                    j.art = link.art.clone();
-                    j.tracks = at.iter().map(|&i| link.songs[i].track.clone()).collect();
-                    j.results = at.iter().map(|&i| link.songs[i].result.clone()).collect();
-                    j.read = (at.len(), at.len());
-                    j.created = link.playlist().map(str::to_owned).into_iter().collect();
-                    j.link_songs = at;
-                });
-            }
+        match self.load_saved(&source).filter(|s| s.dest == dest) {
             Some(s) => self.with_job(|j| {
-                j.sync = s.sync;
                 j.read = (s.tracks.len(), s.tracks.len());
                 j.name = s.name;
                 j.tracks = s.tracks;
@@ -699,9 +687,7 @@ impl Transfer {
             }),
             None => {
                 let t = Instant::now();
-                let cookie = self.cookie();
-                anyhow::ensure!(cookie.is_some() || source != Source::Liked, crate::tr!("transfer-error-liked-signed-out"));
-                let client = spotify::Client::connect(cookie.as_deref(), &self.data_dir).await?;
+                let client = self.spotify_client(source == Source::Liked).await?;
                 let progress = |done: usize, total: usize| {
                     self.with_job(|j| j.read = (done, total));
                     self.wake();
@@ -720,7 +706,6 @@ impl Transfer {
                     j.read = (playlist.tracks.len(), playlist.tracks.len());
                     j.results = vec![Search::Pending; playlist.tracks.len()];
                     j.name = playlist.name;
-                    j.art = playlist.art;
                     j.tracks = playlist.tracks;
                     j.not_songs = playlist.skipped;
                 });
@@ -817,12 +802,12 @@ impl Transfer {
             let ids: Vec<String> = j.results.iter().filter_map(Search::track).filter(|t| seen.insert(t.id.clone())).map(|t| t.id.clone()).collect();
             (ids, j.results.iter().filter(|r| r.track().is_some()).count(), j.dest.clone())
         });
-        anyhow::ensure!(!ids.is_empty() || review, crate::tr!("transfer-error-none-found"));
+        anyhow::ensure!(!ids.is_empty(), crate::tr!("transfer-error-none-found"));
         let duplicates = picked - ids.len();
         // Dev hook: YTM_TRANSFER_DRY=1 does everything but add the songs.
         let dry = std::env::var_os("YTM_TRANSFER_DRY").is_some();
         let (playlists, already) = match &dest {
-            _ if dry || ids.is_empty() => (Vec::new(), 0),
+            _ if dry => (Vec::new(), 0),
             Dest::Playlist(title) => (self.create_playlists(api, title, &ids).await?, 0),
             Dest::Liked => (Vec::new(), self.like_all(api, &ids).await?),
         };
@@ -833,15 +818,6 @@ impl Transfer {
             j.summary = Some(Summary { added, duplicates, already, playlists, elapsed });
             j.phase = Phase::Done;
         });
-        if review {
-            if !dry {
-                self.settle_review(source.key());
-            }
-            return Ok(());
-        }
-        if self.with_job(|j| j.sync) {
-            self.link_job(api);
-        }
         self.forget(&source);
         Ok(())
     }
@@ -1144,20 +1120,11 @@ fn best(hits: &[YtTrack], t: &Track) -> Option<(YtTrack, bool)> {
 }
 
 /// What to offer for a doubtful song: the top songs, likeliest first, then videos.
-/// Songs from a signed-out search too: the account's search sometimes leaves the song
-/// out entirely ("People-Vultures King Gizzard & The Lizard Wizard" lists only the
-/// band's other songs), where a signed-out one has it first.
 async fn candidates(api: &Api, t: &Track) -> Result<Vec<(YtTrack, bool)>> {
     let q = queries(t).swap_remove(0);
-    let (songs, videos, signed_out) = tokio::join!(
-        ytm::search_songs_in_english(api, &q, true),
-        ytm::search_tracks_signed_in(api, &q, ytm::Filter::Videos),
-        ytm::search_songs_in_english(api, &q, false)
-    );
-    let (songs, videos) = (songs?, videos?);
-    let songs = songs.into_iter().take(5).chain(signed_out.unwrap_or_default().into_iter().take(5));
+    let (songs, videos) = tokio::try_join!(ytm::search_songs_in_english(api, &q, true), ytm::search_tracks_signed_in(api, &q, ytm::Filter::Videos))?;
     let mut out: Vec<(YtTrack, bool)> = Vec::new();
-    for (hit, video) in songs.map(|s| (s, false)).chain(videos.into_iter().take(3).map(|v| (v, true))) {
+    for (hit, video) in songs.into_iter().take(5).map(|s| (s, false)).chain(videos.into_iter().take(3).map(|v| (v, true))) {
         // The same song is often listed twice, from the album and a single.
         let label = |t: &YtTrack| (t.title.to_lowercase(), t.artist_line().to_lowercase());
         if !out.iter().any(|(h, _)| h.id == hit.id || (!video && label(h) == label(&hit))) {
@@ -1166,12 +1133,6 @@ async fn candidates(api: &Api, t: &Track) -> Result<Vec<(YtTrack, bool)>> {
     }
     // Likeliest songs first; videos stay last, in YouTube's order.
     out.sort_by_key(|(h, video)| (*video, if *video { 0 } else { -score(h, t) }));
-    // Five songs, as one search gave: the two searches mostly agree.
-    let mut songs = 0;
-    out.retain(|(_, video)| {
-        songs += usize::from(!video);
-        *video || songs <= 5
-    });
     Ok(out)
 }
 
@@ -1325,7 +1286,7 @@ mod tests {
     }
 
     fn track(name: &str, artists: &[&str]) -> Track {
-        Track { name: name.into(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None, uri: None }
+        Track { name: name.into(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None }
     }
 
     #[test]
@@ -1494,7 +1455,7 @@ mod live {
         for q in ["drake", "taylor swift", "the weeknd", "kendrick lamar", "billie eilish", "travis scott", "sza", "bad bunny", "doja cat", "post malone", "ariana grande", "frank ocean", "tyler the creator", "lana del rey", "j cole"] {
             for t in crate::ytm::search_songs(&api, q, false).await.unwrap_or_default() {
                 if tracks.len() < n && !tracks.iter().any(|x| x.name == t.title) {
-                    tracks.push(super::Track { name: t.title.clone(), artists: t.artists.iter().map(|a| a.name.clone()).collect(), local: false, art: None, duration: None, uri: None });
+                    tracks.push(super::Track { name: t.title.clone(), artists: t.artists.iter().map(|a| a.name.clone()).collect(), local: false, art: None, duration: None });
                 }
             }
         }
@@ -1818,7 +1779,7 @@ mod live {
         ];
         let mut sure = 0;
         for (name, artists) in songs {
-            let t = super::Track { name: name.to_string(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None, uri: None };
+            let t = super::Track { name: name.to_string(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None };
             let r = super::search_song(&api, &t).await.unwrap();
             println!("{name} -> {:?}", r.as_ref().map(|(h, s)| (h.title.clone(), h.artist_line(), *s)));
             sure += r.is_some_and(|(_, s)| s) as usize;

@@ -9,6 +9,9 @@ mod actions;
 mod arrive;
 mod autoscroll;
 mod bar_swipe;
+mod song_swipe;
+mod mix_editor;
+mod playlist_stats;
 mod collections;
 mod colorpick;
 mod comments;
@@ -16,6 +19,7 @@ mod related;
 mod dev;
 mod dialogs;
 mod find;
+mod form;
 mod hotkeys;
 mod integrations;
 mod jam;
@@ -23,26 +27,27 @@ mod karaoke;
 mod lists;
 mod lyric_prefs;
 mod mini;
+mod mobile;
 mod notes;
 mod presence;
 mod nowplaying;
 mod offline_playlists;
+mod download_groups;
 mod pace;
 mod pages;
 mod palette;
 mod playback;
-mod pointer_hide;
 mod queue;
 mod ratings;
+mod recent;
 mod responses;
 mod resume;
 mod row_drag;
-mod saved;
 mod seek_wheel;
 mod shell;
 mod shuffle;
+mod slowdown;
 mod titlebar;
-mod volume_wheel;
 pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as titlebar_inset, set_hwnd as set_titlebar_hwnd};
 #[cfg(target_os = "macos")]
 pub use titlebar::set_view as set_titlebar_view;
@@ -55,7 +60,7 @@ mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
@@ -67,7 +72,7 @@ use crate::backend::{ArtistPage, Backend, Explore, Library, Req, Resp, SearchRes
 use crate::link::Link;
 use crate::lyrics::LyricsSet;
 use crate::media::Media;
-use crate::model::{Card, Chip, Shelf, Target, Track};
+use crate::model::{Card, Chip, Shelf, Target, Thumb, Track};
 use crate::shader::Background;
 use crate::theme;
 use crate::ytm::Scope;
@@ -81,10 +86,14 @@ pub use queue::Repeat;
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {
     Home,
+    MadeForYou,
+    Slowdown,
+    SearchHub,
     Explore,
     /// A Moods & genres category, by its browse params.
     Mood(String),
     Library(LibTab),
+    DownloadedGroup(crate::downloads::groups::Key),
     Search(String),
     Album(String),
     Playlist(String),
@@ -135,8 +144,9 @@ impl LibTab {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum NpTab {
+    #[default]
     Lyrics,
     UpNext,
     Related,
@@ -238,6 +248,7 @@ pub(super) fn queue_float_layer() -> egui::LayerId {
 /// User intents collected while drawing; applied after the frame's UI pass.
 pub enum Action {
     Play(Vec<Track>, usize),
+    PlaySlowdown,
     /// The songs a list was narrowed to: they stay the whole queue, however much more of
     /// the list comes in.
     PlayFound(Vec<Track>, usize),
@@ -245,6 +256,8 @@ pub enum Action {
     /// A page's Shuffle button: its songs shuffled, with shuffle on.
     Shuffle(Vec<Track>),
     PlayCollection(Target, bool),
+    OpenPlaylistMix(String),
+    TogglePlaylistStats(String),
     /// An album's or playlist's songs after the current one (`true`), or at the end of the queue.
     QueueCollection(Target, bool),
     /// Click on a card: songs start a radio, everything else opens its page.
@@ -258,16 +271,9 @@ pub enum Action {
     Mix(Track, String),
     /// Its length and credits, in a dialog.
     SongInfo(Track),
-    /// An album's or playlist's whole description (`.1`), titled with its name, in a dialog.
-    Description(String, String),
-    PreviewAlbumCover(Vec<crate::model::Thumb>),
     Go(Page),
     QueueJump(usize),
     QueueRemove(usize),
-    /// The songs the picking in the queue picked out, the one playing staying.
-    QueueRemoveMany(Vec<usize>),
-    /// A song in the queue moves to just after the one playing.
-    QueueNext(usize),
     /// Everything in the queue but the song playing goes.
     QueueClear,
     /// Take back what the toast up now says was done.
@@ -299,21 +305,15 @@ pub enum Action {
     Share(Target),
     /// Keep a playlist at the top of the sidebar and Library › Playlists (true), or not.
     Pin(String, bool),
-    /// Pin a Listen again card to the Speed dial (true), or unpin it.
-    SpeedDial(Target, bool),
     AddToPlaylist(Vec<Track>),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
-    /// The playlist row a queued song was played from, to take out of that playlist.
-    RemoveQueuedFromPlaylist(std::sync::Arc<queue::Row>),
     /// A song of your own playlist dragged to the gap between rows, if `id` is still at `from`.
     PlaylistMove { from: usize, gap: usize, id: String },
     Download(Track),
     /// Download an album or playlist (fetched whole when the songs are `None`), or a
     /// selection (no target), by its name.
-    DownloadMany(Option<Target>, String, Option<Vec<Track>>),
-    /// Take a song's file out of the downloads folder.
-    DeleteDownload(Track),
+    DownloadMany(Option<Target>, String, Vec<crate::model::Thumb>, Option<Vec<Track>>),
     /// Stop a download of many songs, by its `DownloadRun::key`.
     CancelDownload(String),
     /// Keep a playlist downloaded (its songs, and those that join it), or stop.
@@ -327,8 +327,7 @@ pub enum Action {
     DeletePlaylist,
     /// Delete an uploaded song from the account, after asking.
     DeleteUpload(Track),
-    /// A song (to Library › Songs), an album or someone else's playlist: saved (true) or removed.
-    SaveToLibrary(Target, bool),
+    SaveCollection(String, bool),
     /// Subscribe to the open artist (true), or unsubscribe.
     Subscribe(bool),
     HomeChip(Option<String>),
@@ -361,7 +360,19 @@ enum Dialog {
     PickPlaylist { tracks: Vec<Track>, query: String, ticks: dialogs::Ticks },
     NewPlaylist { title: String, tracks: Vec<Track> },
     /// `thumbs`: its cover now; `cover`: what Save does to it.
-    EditPlaylist { id: String, title: String, description: String, privacy: Option<String>, thumbs: Vec<crate::model::Thumb>, cover: Option<NewCover> },
+    EditPlaylist {
+        id: String,
+        title: String,
+        description: String,
+        original_title: String,
+        original_description: String,
+        privacy: Option<String>,
+        thumbs: Vec<crate::model::Thumb>,
+        cover: Option<NewCover>,
+        saving: bool,
+        cover_failed: bool,
+        error: Option<&'static str>,
+    },
     ConfirmDelete { id: String, title: String },
     /// Deleting an uploaded song (`Track::upload`), asked about first.
     ConfirmDeleteUpload { entity: String, title: String },
@@ -375,9 +386,6 @@ enum Dialog {
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },
     /// A song's length and credits (`track`).
     SongInfo { track: Track, credits: SongCredits },
-    /// An album's or playlist's description, in full under its `title`.
-    Description { title: String, text: String },
-    AlbumCover(dialogs::AlbumCover),
 }
 
 /// Song info's credits: none to ask for (an upload), on their way, or as they came.
@@ -451,6 +459,15 @@ pub struct HomeState {
     pub picks_expanded: bool,
 }
 
+#[derive(Default)]
+enum MadeForYou {
+    #[default]
+    Unloaded,
+    Loading,
+    Ready(Vec<Track>),
+    Unavailable,
+}
+
 pub struct Channels {
     pub resp_rx: Receiver<Resp>,
     pub audio_rx: Receiver<AudioEvent>,
@@ -489,8 +506,6 @@ pub struct App {
     /// progress and its outcome.
     listenbrainz_user: Option<String>,
     listenbrainz_token: String,
-    /// The server typed in Settings; starts as the connected one, so a reconnect keeps it.
-    listenbrainz_server: String,
     listenbrainz_busy: Arc<AtomicBool>,
     listenbrainz_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     /// The play generation Last.fm and ListenBrainz last heard about, and whether it was
@@ -507,26 +522,9 @@ pub struct App {
     /// device has played since. When the cross-device queue was last asked for (`now`).
     listened_at: u64,
     queue_checked: Option<f64>,
-    pick_up_queue: bool,
-    /// Settings › Playback: last session's song plays on from where it stopped when the
-    /// app opens. Pending until the first frame has taken the links it was opened with.
-    resume_on_open: bool,
-    resume_on_open_pending: bool,
-    /// Settings › Mini player: shrink the full window while another application is in
-    /// front, and expand it again when the application itself is activated.
-    auto_mini_on_focus_loss: bool,
-    /// The mini player was opened automatically and should expand on application
-    /// activation, unless the user interacted with the mini player to focus it.
-    focus_mini_active: bool,
-    focus_mini_interacted: bool,
-    focus_mini_restore_at: Option<f64>,
-    /// Focus went elsewhere: when to turn into the mini player if it hasn't come back.
-    focus_mini_switch_at: Option<f64>,
     was_focused: bool,
     /// Album / playlist / artist the queue was started from, so its card shows pause.
     queue_source: Option<Target>,
-    /// The list the queue was started from (see `QueueList`), kept across launches.
-    queue_list: Option<queue::QueueList>,
     /// The name of a source played straight from its card, which isn't kept (see `playing_from`).
     played_title: Option<(Target, String)>,
     /// Asked to play (shuffled?) before its songs are here: a playlist's first page, or
@@ -564,11 +562,6 @@ pub struct App {
     /// It failed because YouTube Music can't be reached: the retry says so, and offers
     /// Downloads, which play without it.
     offline: bool,
-    /// The last load number handed out: the page shown's request is `page_load`, the last
-    /// Home request `home_load`, so a failure for a page left meanwhile is told apart.
-    loads: u64,
-    page_load: u64,
-    home_load: u64,
     /// When to next ask whether it can be reached again (`Req::Reachable`), while it says
     /// so: `None` until the page has said so a while.
     online_check: Option<f64>,
@@ -597,6 +590,7 @@ pub struct App {
     /// The Moods & genres category last opened.
     mood: Option<crate::ytm::MoodPage>,
     search: Option<SearchResults>,
+    search_categories: Option<Vec<crate::ytm::MoodGroup>>,
     /// The search tab picked (YT Music, Library, Uploads) and the search it was picked on:
     /// another search starts on YT Music.
     search_scope: (String, Scope),
@@ -614,17 +608,29 @@ pub struct App {
     /// Subscribes and unsubscribes: the one under way, and what they settled.
     subscriptions: actions::Subscriptions,
     library: Option<Library>,
+    podcast_discovery: Option<crate::ytm::PodcastDiscovery>,
     /// When the library was last requested; the sidebar spinner gives up after a while.
     library_requested: std::time::Instant,
     history: Option<Vec<Track>>,
+    recent: recent::Recent,
+    slowdown: slowdown::State,
+    parked_normal: Option<playback::ParkedPlayback>,
+    parked_slowdown: Option<playback::ParkedPlayback>,
+    made_for_you: MadeForYou,
+    made_for_you_round: u64,
+    made_for_you_day: crate::made_for_you::Day,
+    made_for_you_day_check: std::time::Instant,
+    made_for_you_saved: Vec<crate::made_for_you::SavedEdition>,
+    made_for_you_saving: bool,
     uploads: Option<Vec<Track>>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,
+    download_groups: Vec<crate::downloads::groups::Group>,
+    downloads_show_songs: bool,
     /// How many of this session's saves `downloads` has (`downloads::saved_since`).
     downloads_seen: usize,
     offline_playlists: offline_playlists::Snapshots,
     offline_playlist_scope: Option<(String, String)>,
-    offline_playlist: Option<String>,
     offline_play_pending: Option<offline_playlists::PendingPlay>,
     /// Albums, playlists and selections downloading now.
     download_runs: Vec<crate::backend::DownloadRun>,
@@ -639,6 +645,7 @@ pub struct App {
     /// A picture chosen for Edit playlist, made a cover (`art::playlist_cover`) on the
     /// picker's thread, with the playlist it's for.
     picked_cover: Arc<std::sync::Mutex<Option<PickedCover>>>,
+    playlist_cover_web: Option<(String, u64)>,
     liked: HashSet<String>,
     /// Settings › Downloads › Download liked songs: Liked Music kept downloaded.
     download_liked: bool,
@@ -672,8 +679,6 @@ pub struct App {
     // playback
     /// Where long tracks (podcast episodes, mixes) were left, to pick up from there.
     resume: resume::Points,
-    /// The song each playlist was played up to, for its Resume.
-    left_lists: resume::Lists,
     /// The track playing, once it has started, for where it's left to be noted when another starts.
     left_from: Option<String>,
     /// The track about to start was picked (clicked, a list played, one jumped to in the
@@ -687,6 +692,7 @@ pub struct App {
     /// Next song staged into the audio engine ahead of the current track's end for gapless playback.
     staged: Option<StagedNext>,
     buffering: bool,
+    loading_at: Duration,
     /// Unplayable songs skipped in a row; a run of them stops playback instead of
     /// racing through the queue.
     skip_streak: u32,
@@ -696,8 +702,6 @@ pub struct App {
     /// The level volume normalization brings songs to.
     normalize: crate::audio::Normalize,
     log_volume: bool,
-    /// How far a notch of the wheel, or Volume up / down, moves the volume, in percent.
-    volume_step: u32,
     /// Pausing and playing again fade, rather than cut off and start at once.
     pause_fade: bool,
     /// Songs end where they go silent for good.
@@ -750,9 +754,6 @@ pub struct App {
     /// The song version playing in place of the current music video, or the music video
     /// playing in place of the current song.
     playing_as: Option<PlayingAs>,
-    /// The Song/Video switch's choice for the current play, apart from the "Show music
-    /// videos" setting. A new play starts from the setting again.
-    video_choice: Option<VideoChoice>,
     /// Songs' music videos, for the Song/Video switch: looked up once each (`None`: it has
     /// none, or the answer hasn't come yet).
     music_videos: std::collections::HashMap<String, Option<crate::ytm::MusicVideo>>,
@@ -769,21 +770,15 @@ pub struct App {
     radio_pending: Option<u64>,
     /// How many radios have been asked for: the last one's ask.
     radio_asks: u64,
-    /// The last radio asked for by Autoplay at the queue's end (`top_up`), rather than by
-    /// Start radio: unchecking Autoplay before it comes drops it (#648).
-    radio_top_up: Option<u64>,
     /// Smart shuffle (Settings › Playback): songs from a radio mixed in while shuffled; and
     /// the song whose radio is on its way for it.
     smart_shuffle: bool,
-    shuffle_unplayed_albums: bool,
     smart_seed: Option<String>,
     /// The last song ended with nothing after it: radio carries on from there.
     ended: bool,
     seek_drag: Option<f32>,
     /// The mouse wheel over a seek bar: where it's seeking to until it rests.
     seek_wheel: seek_wheel::SeekWheel,
-    /// The mouse wheel over a cover, which sets the volume.
-    volume_wheel: volume_wheel::VolumeWheel,
 
     // visuals
     art_key: Option<String>,
@@ -823,8 +818,6 @@ pub struct App {
     dim_bright: bool,
     /// Whether a mouse wheel's notches glide (#447). Touchpads scroll as before.
     smooth_scroll: bool,
-    /// Whether scrolling with the trackpad pulls a page past its ends and springs it back (macOS only).
-    rubber_band: bool,
     /// The progress line's knob shown all the time, not only on hover.
     seek_knob_always: bool,
     /// Center the search box in the top bar when there is room.
@@ -838,7 +831,12 @@ pub struct App {
     /// Crossfade between songs, and over how many seconds.
     crossfade: bool,
     crossfade_secs: u32,
-    crossfade_style: crate::audio::CrossfadeStyle,
+    mixed_playlists: HashSet<String>,
+    playlist_stats: playlist_stats::PlaylistStats,
+    saved_transitions: Vec<crate::mix::SavedTransition>,
+    mix_editor: Option<mix_editor::Editor>,
+    mix_handoff: Option<(u64, Option<crate::mix::Transition>)>,
+    mix_stage: Option<playback::MixStage>,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
     /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
@@ -880,6 +878,7 @@ pub struct App {
     last_frame: f64,
     search_rect: Option<egui::Rect>,
     search_focused: bool,
+    mobile: mobile::Mobile,
     /// Give the search box its focus back (removing a past search takes it away).
     search_refocus: bool,
     /// A past search was removed during the current press: the rows below slide up
@@ -950,8 +949,6 @@ pub struct App {
     /// Listen together: the room we're in, if any.
     jam: jam::Session,
     signing_in: Arc<AtomicBool>,
-    cookie_import_open: bool,
-    cookie_input: String,
     toast: Option<(String, f64)>,
     toast_after_unlike: Option<String>,
     /// What the toast up now can undo.
@@ -987,7 +984,7 @@ pub struct App {
     restart_app: bool,
     /// The media controls' cover as a local file (video id, `file://` path), fetched
     /// through the proxy: Windows would otherwise download the URL itself, directly.
-    media_cover: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    media_cover: Arc<std::sync::Mutex<(u64, Option<(String, String)>)>>,
 
     // window
     /// Clicking × hides the window to the tray instead of quitting.
@@ -1042,11 +1039,6 @@ pub struct App {
     actions: Vec<Action>,
     dialog: Option<Dialog>,
     download_confirmations: dialogs::DownloadConfirmations,
-    /// Settings › General › Sharing: copy and share links as youtube.com rather than
-    /// music.youtube.com.
-    youtube_links: bool,
-    /// Home sections hidden from their ⋮ menu, by their title as shown.
-    hidden_home: Vec<String>,
     share_pending: Option<String>,
     smoke: Option<String>,
     /// The one part of egui's memory that's saved (see `save`).
@@ -1084,6 +1076,13 @@ impl App {
         let app_icon = crate::appicon::load(backend.data_dir());
         let offline_playlist_scope = backend.playlist_cache_scope();
         let offline_playlists = offline_playlists::Snapshots::load(backend.data_dir(), offline_playlist_scope.as_ref());
+        let store = crate::made_for_you::Store::new(backend.data_dir(), offline_playlist_scope.as_ref());
+        let mix_day = crate::made_for_you::Day::today();
+        let mix = store.load_tracks(mix_day).map_or(MadeForYou::Unloaded, MadeForYou::Ready);
+        let saved_mixes = store.saved_editions();
+        let playlist_stats = playlist_stats::PlaylistStats::load(backend.data_dir(), get("playlist_track_info"));
+        let mut recent: recent::Recent = get("recent_home").and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        recent.switch_scope(offline_playlist_scope.clone());
         let wgpu_renderer = crate::renderer::load(backend.data_dir()) == crate::renderer::Renderer::Wgpu;
         let disable_rtss = crate::rtss::load(backend.data_dir());
         // Updates reinstall the shortcuts with the classic icon.
@@ -1100,7 +1099,6 @@ impl App {
         );
         crate::lastfm::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
-        saved::reset(logged_in);
         // Before any request: a song started at launch (dev hooks) must see this setting.
         backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
         let backup_stream = get("backup_stream").is_some_and(|v| v == "1");
@@ -1111,16 +1109,18 @@ impl App {
         backend.set_hide_explicit(hide_explicit, restricted_mode);
         let locale = crate::locale::Locale::from_codes(get("content_language").as_deref(), get("content_country").as_deref());
         backend.set_locale(locale);
-        let show_podcasts = get("podcasts").is_some_and(|v| v == "1");
+        let show_podcasts = get(PODCASTS_SETTING).map_or(theme::af::ACTIVE, |v| v == "1");
         let show_comments = get("comments").is_some_and(|v| v == "1");
         crate::ytm::set_podcasts(show_podcasts);
-        // Load 1, which Home waits for (`home_load`).
-        backend.request_load(Req::Home(None), 1);
+        backend.request(Req::Home(None));
         let start_choice = start_choice(&get("start_page").unwrap_or_default());
         let start = start_page(&start_choice, logged_in, show_podcasts);
         // Opening on the Library asks for it below, as visiting the page does.
         let start_asks_library = matches!(start, Page::Library(LibTab::Playlists | LibTab::Albums | LibTab::Artists | LibTab::Podcasts));
         if logged_in {
+            if theme::af::ACTIVE && start != Page::Library(LibTab::History) {
+                backend.request(Req::History { background: true });
+            }
             if !start_asks_library {
                 backend.request(Req::Library);
             }
@@ -1155,21 +1155,11 @@ impl App {
             listened_at: 0,
             listenbrainz_user: crate::listenbrainz::user(),
             listenbrainz_token: String::new(),
-            listenbrainz_server: crate::listenbrainz::server().unwrap_or_default(),
             listenbrainz_busy: Default::default(),
             listenbrainz_result: Default::default(),
             queue_checked: None,
-            pick_up_queue: get("pick_up_queue").is_none_or(|v| v == "1"),
-            resume_on_open: get("resume_on_open").is_some_and(|v| v == "1"),
-            resume_on_open_pending: false,
-            auto_mini_on_focus_loss: get("auto_mini_on_focus_loss").is_some_and(|v| v == "1"),
-            focus_mini_active: false,
-            focus_mini_interacted: false,
-            focus_mini_restore_at: None,
-            focus_mini_switch_at: None,
             was_focused: false,
             queue_source: None,
-            queue_list: None,
             played_title: None,
             play_pending: None,
             queue_pending: Vec::new(),
@@ -1189,9 +1179,6 @@ impl App {
             loading: false,
             load_failed: false,
             offline: false,
-            loads: 1,
-            page_load: 0,
-            home_load: 1,
             online_check: None,
             online_wait: ONLINE_WAIT_FIRST,
             search_text: String::new(),
@@ -1205,6 +1192,7 @@ impl App {
             explore: None,
             mood: None,
             search: None,
+            search_categories: None,
             search_scope: Default::default(),
             scoped: Vec::new(),
             search_all: None,
@@ -1213,20 +1201,33 @@ impl App {
             artist: None,
             subscriptions: actions::Subscriptions::default(),
             library: None,
+            podcast_discovery: None,
             library_requested: std::time::Instant::now(),
             history: None,
+            recent,
+            slowdown: slowdown::State::default(),
+            parked_normal: None,
+            parked_slowdown: None,
+            made_for_you: mix,
+            made_for_you_round: 0,
+            made_for_you_day: mix_day,
+            made_for_you_day_check: std::time::Instant::now(),
+            made_for_you_saved: saved_mixes,
+            made_for_you_saving: false,
             uploads: None,
             downloads: None,
+            download_groups: Vec::new(),
+            downloads_show_songs: false,
             downloads_seen: 0,
             offline_playlists,
             offline_playlist_scope,
-            offline_playlist: None,
             offline_play_pending: None,
             download_runs: Vec::new(),
             kept_failed: HashSet::new(),
             all_downloaded: HashMap::new(),
             picked_uploads: Default::default(),
             picked_cover: Default::default(),
+            playlist_cover_web: None,
             liked: HashSet::new(),
             download_liked: get("download_liked").is_some_and(|v| v == "1"),
             kept_downloaded: get("kept_downloaded").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
@@ -1245,7 +1246,6 @@ impl App {
             sidebar_cache: None,
             pinned: get("pinned_playlists").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             resume: get("resume_points").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
-            left_lists: get("playlist_left_at").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             left_from: None,
             picked: false,
             queue: Queue::new(match get("repeat").as_deref() {
@@ -1257,12 +1257,12 @@ impl App {
             gen_counter: 0,
             staged: None,
             buffering: false,
+            loading_at: Duration::ZERO,
             skip_streak: 0,
             recoveries: 0,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             normalize: get("normalize").map_or_else(Default::default, |v| crate::audio::Normalize::from_key(&v)),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
-            volume_step: get("volume_step").and_then(|v| v.parse().ok()).filter(|s| volume_wheel::STEPS.contains(s)).unwrap_or(volume_wheel::DEFAULT_STEP),
             pause_fade: get("pause_fade").is_none_or(|v| v == "1"),
             skip_silence: get("skip_silence").is_some_and(|v| v == "1"),
             keep_screen_on: get("keep_screen_on").is_some_and(|v| v == "1"),
@@ -1292,7 +1292,6 @@ impl App {
             restricted_mode,
             locale,
             playing_as: None,
-            video_choice: None,
             music_videos: Default::default(),
             destination: crate::destination::Destination::parse(&get("output_device").unwrap_or_default()),
             destination_name: get("output_device_name").unwrap_or_default(),
@@ -1354,14 +1353,11 @@ impl App {
             media_cover: Default::default(),
             radio_pending: None,
             radio_asks: 0,
-            radio_top_up: None,
             smart_shuffle: get("smart_shuffle").is_some_and(|v| v == "1"),
-            shuffle_unplayed_albums: get("shuffle_unplayed_albums").is_some_and(|v| v == "1"),
             smart_seed: None,
             ended: false,
             seek_drag: None,
             seek_wheel: seek_wheel::SeekWheel::default(),
-            volume_wheel: volume_wheel::VolumeWheel::default(),
             art_key: None,
             art_uncovered: false,
             art_changed: -10.0,
@@ -1387,7 +1383,6 @@ impl App {
             visualizer: get("visualizer").is_some_and(|v| v == "1"),
             dim_bright: get("dim_bright").is_none_or(|v| v == "1"),
             smooth_scroll: get("smooth_scroll").is_none_or(|v| v == "1"),
-            rubber_band: get("rubber_band").is_none_or(|v| v == "1"),
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
@@ -1398,7 +1393,12 @@ impl App {
             sleep: None,
             crossfade_skips: get("crossfade_skips").is_some_and(|v| v == "1"),
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
-            crossfade_style: get("crossfade_style").as_deref().map(crate::audio::CrossfadeStyle::from_key).unwrap_or_default(),
+            mixed_playlists: get("mixed_playlists").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            playlist_stats,
+            saved_transitions: get("playlist_transitions").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            mix_editor: None,
+            mix_handoff: None,
+            mix_stage: None,
             eq_on: get("eq").is_some_and(|v| v == "1"),
             eq_gains: get("eq_gains").and_then(|v| parse_gains(&v)).unwrap_or_default(),
             eq_no_clip: get("eq_no_clip").is_none_or(|v| v == "1"),
@@ -1423,6 +1423,7 @@ impl App {
             last_frame: 0.0,
             search_rect: None,
             search_focused: false,
+            mobile: Default::default(),
             search_refocus: false,
             forget_held: false,
             search_menu: false,
@@ -1464,8 +1465,6 @@ impl App {
             record_angle: 0.0,
             logged_in,
             signing_in: Default::default(),
-            cookie_import_open: false,
-            cookie_input: String::new(),
             transfer: transfer_handle,
             xfer: Default::default(),
             recognize: crate::recognize::Recognizer::new(),
@@ -1477,8 +1476,6 @@ impl App {
             actions: Vec::new(),
             dialog: None,
             download_confirmations: Default::default(),
-            youtube_links: get("youtube_links").is_some_and(|v| v == "1"),
-            hidden_home: get("hidden_home_sections").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             share_pending: None,
             smoke: None,
             zoom: 1.0,
@@ -1501,7 +1498,9 @@ impl App {
         // only searches; YTM_PAGE opens a page; YTM_NOWPLAYING opens the overlay.
         if let Some(s) = get(SESSION_KEY).filter(|_| std::env::var_os("YTM_SMOKE").is_none()) {
             app.restore_session(&s);
-            app.resume_on_open_pending = app.resume_on_open && app.resume_at.is_some();
+        }
+        if let Some(s) = get("slowdown_session") {
+            app.restore_slowdown_session(&s);
         }
         let smoke = std::env::var("YTM_SMOKE").ok().filter(|q| !q.is_empty());
         if let Some(ids) = smoke.as_deref().and_then(|q| q.strip_prefix("id:")) {
@@ -1583,7 +1582,6 @@ impl App {
         app.set_gapless();
         app.audio.set_spectrum(app.visualizer);
         app.set_crossfade();
-        app.audio.set_crossfade_style(app.crossfade_style);
         app.audio.set_pause_fade(app.pause_fade);
         app.audio.set_skip_silence(app.skip_silence);
         app.set_eq();
@@ -1599,7 +1597,7 @@ impl App {
         // The saved repeat goes out now, not on the first frame: a widget can ask as soon
         // as the name appears.
         if let Some(m) = &mut app.media {
-            m.sync_modes(app.queue.shuffled(), app.queue.repeat);
+            m.sync_modes(app.queue.shuffled(), app.queue.repeat_mode());
         }
         app
     }
@@ -1670,7 +1668,7 @@ impl App {
         // The search tab shown; one not in yet is asked for by the page's load.
         if let Page::Search(q) = &self.page {
             match self.scope_for(q) {
-                Scope::Everywhere if self.search.as_ref().is_some_and(|s| &s.query == q) => self.backend.request(self.search_req(q)),
+                Scope::Everywhere if self.search.as_ref().is_some_and(|s| &s.query == q) => self.backend.request(Req::Search(q.clone())),
                 Scope::Everywhere => {}
                 scope if self.scoped.iter().any(|r| &r.query == q && r.scope == scope) => self.backend.request(Req::SearchIn { query: q.clone(), scope }),
                 _ => {}
@@ -1695,6 +1693,9 @@ impl App {
     /// each visit (things change outside the app: likes, other devices, new releases),
     /// showing the cached copy meanwhile.
     fn page_loaded(&mut self) {
+        if self.page != Page::Slowdown && self.queue.slowdown {
+            self.leave_slowdown();
+        }
         self.offline_play_pending = None;
         self.page_changed = -1.0; // stamped with the frame time on the next pass
         // Its marker was over the page that went.
@@ -1709,7 +1710,6 @@ impl App {
         // Choosing a transfer match lasts while searching; any other page ends it.
         if !matches!(self.page, Page::Search(_)) {
             self.xfer.picking = None;
-            self.xfer.signed_out_query = None;
         }
         if let Some(id) = self.page_list().map(str::to_owned) {
             self.lists.move_to_front(&id);
@@ -1721,14 +1721,25 @@ impl App {
                 Some(Req::Home(None))
             }
             Page::Explore => Some(Req::Explore(self.preferred_artist_ids())),
+            Page::MadeForYou => self.made_for_you_request(),
+            Page::Slowdown => self.slowdown_request(),
+            Page::SearchHub if self.search_categories.is_none() => Some(Req::SearchCategories(self.locale)),
             Page::Mood(p) if self.mood.as_ref().is_none_or(|m| &m.params != p) => Some(Req::Mood(p.clone())),
-            Page::Search(q) if self.search.as_ref().is_none_or(|s| &s.query != q) => Some(self.search_req(q)),
+            Page::Search(q) if self.search.as_ref().is_none_or(|s| &s.query != q) => Some(Req::Search(q.clone())),
             Page::Album(id) | Page::Playlist(id) => {
                 self.visit_list(id, matches!(self.page, Page::Album(_)));
                 None
             }
             Page::Artist(id) => Some(Req::Artist(id.clone())),
-            Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
+            Page::Library(LibTab::Podcasts) if theme::af::ACTIVE => {
+                if self.logged_in && self.library.is_none() {
+                    self.request_library();
+                }
+                let params = self.home.as_ref().and_then(|h| h.chips.iter().find(|c| c.title == "Podcasts" && !c.selected))
+                    .and_then(|c| c.params.clone());
+                Some(Req::PodcastDiscovery(params))
+            }
+            Page::Library(LibTab::History) if self.logged_in => Some(Req::History { background: false }),
             Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
             Page::Library(LibTab::Songs) => {
                 if self.logged_in {
@@ -1755,14 +1766,18 @@ impl App {
         let cached = match &self.page {
             Page::Home => self.home.is_some(),
             Page::Explore => self.explore.is_some(),
+            Page::MadeForYou => matches!(self.made_for_you, MadeForYou::Ready(_)),
+            Page::Slowdown => true,
+            Page::SearchHub => self.search_categories.is_some(),
             Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
             Page::Library(LibTab::History) => self.history.is_some(),
+            Page::Library(LibTab::Podcasts) if theme::af::ACTIVE => self.podcast_discovery.is_some(),
             Page::Library(LibTab::Uploads) => self.uploads.is_some(),
             Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
             Page::Library(LibTab::Saved) => self.opened(LIBRARY_SONGS).is_some(),
-            Page::Library(LibTab::Downloads) => true,
+            Page::Library(LibTab::Downloads) | Page::DownloadedGroup(_) => true,
             Page::Library(_) => self.library.is_some(),
             _ => false,
         };
@@ -1770,16 +1785,9 @@ impl App {
         self.loading = (req.is_some() || coming) && !cached;
         self.load_failed = false;
         self.offline = false;
-        // Its requests carry this load, so only their failure fails the page. An album's or
-        // playlist's says so with its own load number (`Resp::CollectionMore`).
-        self.page_load = self.next_load();
         match req {
-            Some(Req::Home(params)) => self.request_home(params),
-            Some(Req::Library) => {
-                self.library_requested = std::time::Instant::now();
-                self.backend.request_load(Req::Library, self.page_load);
-            }
-            Some(r) => self.backend.request_load(r, self.page_load),
+            Some(Req::Library) => self.request_library(),
+            Some(r) => self.backend.request(r),
             None => {}
         }
         // The Library or Uploads tab of a search: only asked for once it's picked.
@@ -1789,20 +1797,93 @@ impl App {
             let scope = self.scope_for(&q);
             if scope != Scope::Everywhere && !self.scoped.iter().any(|r| r.scope == scope) {
                 self.loading = true;
-                self.backend.request_load(Req::SearchIn { query: q, scope }, self.page_load);
+                self.backend.request(Req::SearchIn { query: q, scope });
             }
         }
     }
 
-    fn next_load(&mut self) -> u64 {
-        self.loads += 1;
-        self.loads
+    fn made_for_you_request(&mut self) -> Option<Req> {
+        let today = crate::made_for_you::Day::today();
+        if today != self.made_for_you_day {
+            self.use_made_for_you_day(today);
+        }
+        if matches!(self.made_for_you, MadeForYou::Loading)
+            || matches!(&self.made_for_you, MadeForYou::Ready(tracks) if !tracks.is_empty())
+        {
+            return None;
+        }
+        let liked = self.opened(LIKED_MUSIC).map_or(&[][..], |opened| opened.c.tracks.as_slice());
+        let history = self.history.as_deref().unwrap_or_default();
+        let seeds = crate::made_for_you::seeds(
+            self.recent.songs().take(2).chain(liked.iter().take(1)).chain(history).chain(liked).chain(self.recent.songs()),
+            self.hide_explicit,
+        );
+        self.made_for_you = MadeForYou::Loading;
+        self.made_for_you_round += 1;
+        Some(Req::MadeForYou { round: self.made_for_you_round, seeds, clean: self.hide_explicit })
     }
 
-    /// Ask for Home (`params`: a mood chip's): Home waits for this one now.
-    pub(super) fn request_home(&mut self, params: Option<String>) {
-        self.home_load = self.next_load();
-        self.backend.request_load(Req::Home(params), self.home_load);
+    fn made_for_you_store(&self) -> crate::made_for_you::Store {
+        crate::made_for_you::Store::new(self.backend.data_dir(), self.offline_playlist_scope.as_ref())
+    }
+
+    fn use_made_for_you_day(&mut self, today: crate::made_for_you::Day) {
+        self.made_for_you_day = today;
+        self.made_for_you_round += 1;
+        self.made_for_you = self.made_for_you_store().load_tracks(today).map_or(MadeForYou::Unloaded, MadeForYou::Ready);
+        if self.page == Page::MadeForYou {
+            self.selection.clear();
+        }
+    }
+
+    fn tick_made_for_you(&mut self, ctx: &egui::Context, refocused: bool) {
+        let open = self.page == Page::MadeForYou;
+        if !open && !matches!(&self.made_for_you, MadeForYou::Ready(tracks) if !tracks.is_empty()) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if refocused || now >= self.made_for_you_day_check {
+            let local = jiff::Zoned::now();
+            let day = crate::made_for_you::Day::of(&local);
+            self.made_for_you_day_check = now + crate::made_for_you::Day::refresh_after(&local);
+            if day != self.made_for_you_day {
+                self.use_made_for_you_day(day);
+                if open {
+                    self.refresh();
+                } else if let Some(req) = self.made_for_you_request() {
+                    self.backend.request(req);
+                }
+            }
+        }
+        ctx.request_repaint_after(self.made_for_you_day_check.saturating_duration_since(now));
+    }
+
+    fn save_made_for_you(&mut self) {
+        if self.made_for_you_saving {
+            return;
+        }
+        if !self.logged_in {
+            shell::open_account(self);
+            return;
+        }
+        let MadeForYou::Ready(tracks) = &self.made_for_you else { return };
+        let day = self.made_for_you_day;
+        let existing = self.made_for_you_saved.iter().find(|edition| edition.day == day);
+        if existing.is_some_and(|edition| edition.cover_uploaded) {
+            return;
+        }
+        let existing = existing.map(|edition| edition.playlist_id.clone());
+        let video_ids: Vec<_> = tracks.iter().filter(|track| !self.hide_explicit || !track.explicit).map(|track| track.id.clone()).collect();
+        if existing.is_none() && video_ids.is_empty() {
+            return;
+        }
+        self.made_for_you_saving = true;
+        self.backend.request(Req::SaveMadeForYou { day, video_ids, existing, epoch: self.backend.api().epoch() });
+    }
+
+    fn local_made_for_you_cover(&self, ctx: &egui::Context, playlist_id: &str) -> Option<Thumb> {
+        let edition = self.made_for_you_saved.iter().find(|e| e.playlist_id == playlist_id && !e.cover_uploaded)?;
+        crate::made_for_you::cover_thumb(ctx, edition.day).ok()
     }
 
     /// The Show all open on the search page shown.
@@ -1829,11 +1910,6 @@ impl App {
             _ => None,
         };
         self.page_changed = -1.0;
-    }
-
-    /// The request for a search of everything: the Spotify import's own query goes signed out.
-    fn search_req(&self, q: &str) -> Req {
-        if self.xfer.signed_out_query.as_deref() == Some(q) { Req::SearchSignedOut(q.to_owned()) } else { Req::Search(q.to_owned()) }
     }
 
     /// The search tab shown for the search `q`: the one picked on it, while signed in.
@@ -1883,6 +1959,10 @@ impl App {
         let c = self.base_accent();
         // A pale cover colour would barely show on light pages: deepen it.
         if theme::light() { theme::deepen(c, theme::bg(), 3.0) } else { c }
+    }
+
+    fn control_accent(&self) -> Color32 {
+        if theme::af::ACTIVE { theme::af::SIGNAL } else { self.accent_color() }
     }
 
     /// Whether pages draw light: Settings › Appearance › Mode, in any theme.
@@ -1950,6 +2030,9 @@ impl App {
     }
 
     fn bar_height(&self) -> f32 {
+        if self.mobile.phone() {
+            return mobile::bars_height(self);
+        }
         let c = &self.look().chrome;
         if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
     }
@@ -1989,96 +2072,6 @@ fn window_refocused(was_focused: &mut bool, focused: bool) -> bool {
     focused && !previous
 }
 
-#[derive(Clone, Copy)]
-struct FocusChange {
-    lost: bool,
-    regained: bool,
-    now: f64,
-}
-
-#[derive(Clone, Copy)]
-struct WindowAvailability {
-    busy: bool,
-    hidden: bool,
-    fullscreen: bool,
-}
-
-const FOCUS_MINI_RESTORE_DELAY: f64 = 0.05;
-/// How long focus stays away before the window turns into the mini player. A window
-/// restored from minimized still reports the focus it lost then, for a frame or two.
-const FOCUS_MINI_SWITCH_DELAY: f64 = 0.1;
-/// A switch whose frame comes this much later waited behind a minimized window, where no
-/// frames run, so the focus it saw is out of date: wait again.
-const FOCUS_MINI_STALE: f64 = 0.5;
-
-/// System file pickers open: they take focus from the window like another app would,
-/// but the window should stay as it is behind them.
-static PICKERS_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Runs a system file picker, which blocks until it's closed (call it off the UI thread).
-pub(crate) fn picking<T>(pick: impl FnOnce() -> T) -> T {
-    PICKERS_OPEN.fetch_add(1, Ordering::Relaxed);
-    let picked = pick();
-    PICKERS_OPEN.fetch_sub(1, Ordering::Relaxed);
-    picked
-}
-
-fn auto_mini_allowed(
-    enabled: bool,
-    google_sign_in: bool,
-    spotify_sign_in: bool,
-    tray_interacting: bool,
-    picker_open: bool,
-) -> bool {
-    enabled && !google_sign_in && !spotify_sign_in && !tray_interacting && !picker_open
-}
-
-fn focus_mini_request(
-    enabled: bool,
-    active: &mut bool,
-    interacted: &mut bool,
-    restore_at: &mut Option<f64>,
-    switch_at: &mut Option<f64>,
-    window: WindowAvailability,
-    change: FocusChange,
-) -> Option<bool> {
-    if change.lost {
-        *restore_at = None;
-        *interacted = false;
-        *switch_at = Some(change.now + FOCUS_MINI_SWITCH_DELAY);
-    }
-    if change.regained {
-        *switch_at = None;
-    }
-    if let Some(at) = *switch_at {
-        if !enabled || *active || window.busy || window.hidden || window.fullscreen {
-            *switch_at = None;
-        } else if change.now >= at + FOCUS_MINI_STALE {
-            *switch_at = Some(change.now + FOCUS_MINI_SWITCH_DELAY);
-        } else if change.now >= at {
-            *switch_at = None;
-            *active = true;
-            return Some(true);
-        }
-    }
-    if !*active {
-        *restore_at = None;
-        return None;
-    }
-    if change.regained {
-        *restore_at = Some(change.now + FOCUS_MINI_RESTORE_DELAY);
-    }
-    if restore_at.is_some_and(|at| change.now >= at) {
-        *restore_at = None;
-        let keep_mini = std::mem::take(interacted);
-        if !keep_mini {
-            *active = false;
-            return Some(false);
-        }
-    }
-    None
-}
-
 impl eframe::App for App {
     /// With a window material, nothing under the pages but what they paint.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2094,42 +2087,15 @@ impl eframe::App for App {
         pace::frame(ctx);
         // Before anything is timed this frame: toasts and the recognize window expire here.
         theme::set_anim_speed(ctx, self.anim_speed);
-        theme::set_rubber_band(ctx, self.rubber_band);
         self.lyric_view.release_hidden(ctx.cumulative_pass_nr());
         let now = ctx.input(|i| i.time);
         let focused = ctx.input(|i| i.focused);
-        let lost_focus = self.was_focused && !focused;
         let refocused = window_refocused(&mut self.was_focused, focused);
-        let hidden = self.in_tray || ctx.input(|i| i.viewport().minimized == Some(true));
-        let tray_interacting = crate::tray::interacting()
-            || (self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()));
-        let auto_mini = auto_mini_allowed(
-            self.auto_mini_on_focus_loss,
-            self.signing_in.load(Ordering::Relaxed),
-            self.transfer.signing_in.load(Ordering::Relaxed),
-            tray_interacting,
-            PICKERS_OPEN.load(Ordering::Relaxed) > 0,
-        );
-        if let Some(on) = focus_mini_request(
-            auto_mini,
-            &mut self.focus_mini_active,
-            &mut self.focus_mini_interacted,
-            &mut self.focus_mini_restore_at,
-            &mut self.focus_mini_switch_at,
-            WindowAvailability {
-                busy: self.mini.busy(),
-                hidden,
-                fullscreen: self.fullscreen,
-            },
-            FocusChange { lost: lost_focus, regained: refocused, now },
-        ) {
-            self.mini.request(on);
-        }
-        for at in [self.focus_mini_restore_at, self.focus_mini_switch_at].into_iter().flatten() {
-            ctx.request_repaint_after(Duration::from_secs_f64((at - now).max(0.0)));
-        }
-        if tray_interacting && self.focus_mini_active {
-            self.focus_mini_interacted = true;
+        if refocused && let Some((id, epoch)) = self.playlist_cover_web.take()
+            && self.backend.api().epoch() == epoch
+        {
+            self.load_list(&id, false, true);
+            self.request_library();
         }
         if refocused && self.ratings.refresh_if_stale(now) {
             // Refresh Liked Music too. Its entries stand in for individual rating reads.
@@ -2137,7 +2103,24 @@ impl eframe::App for App {
         }
         self.sync_look();
         self.pump(ctx, now);
+        self.tick_made_for_you(ctx, refocused);
+        self.tick_slowdown(ctx, refocused);
+        #[cfg(target_os = "android")]
+        {
+            if let Some((generation, id)) = crate::android::take_widget_save()
+                && generation == self.generation && self.playing_id() == Some(id.as_str())
+                && self.logged_in && !self.heard_liked()
+                && let Some(action) = self.heard_like_action(true)
+            {
+                self.apply(action);
+            }
+            let id = self.playing_id().unwrap_or("");
+            crate::android::widget_rating(id, self.generation, self.logged_in, self.heard_liked());
+            let (status, line, next) = self.widget_lines(id);
+            crate::android::widget_lyrics(id, self.generation, status, line, next);
+        }
         self.sync_sleep();
+        self.set_crossfade();
         self.sync_staged();
         // A sorted playlist that loads again in a while, for its new order.
         if let Some(t) = self.sorting.values().filter_map(lists::SortWait::due).reduce(f64::min) {
@@ -2148,19 +2131,24 @@ impl eframe::App for App {
         hotkeys::poll(self, ctx, frame);
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;
+        let media_position = self.current_at();
         if let Some(m) = &mut self.media {
             // Play and pause from the OS skip the frame while they'd do what `toggle` does.
-            m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest());
+            m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest() && !(self.queue.slowdown && self.ended));
             // Not for a song shown without loading, while the last one may still be stopping.
             if self.resume_at.is_none() {
                 m.sync_length(self.audio.status.stream_duration(self.generation));
             }
             // A song not loaded yet is at its start point; the player may still be stopping.
-            m.sync(playing, self.buffering, self.resume_at.unwrap_or_else(|| self.audio.status.position()));
+            if self.queue.index.is_some() {
+                m.sync(playing, self.buffering, media_position);
+            } else {
+                m.clear_track();
+            }
             if let Some(wait) = m.sync_volume(self.audio.volume()) {
                 ctx.request_repaint_after(wait);
             }
-            m.sync_modes(self.queue.shuffled(), self.queue.repeat);
+            m.sync_modes(self.queue.shuffled(), self.queue.repeat_mode());
         }
         // No sleep while playing, and the screen stays on for a video on show: this song's
         // (picture in picture keeps the last one's player for a song after it), or for
@@ -2185,19 +2173,13 @@ impl eframe::App for App {
             self.start_hidden = None;
             self.bring_back(ctx, wayland);
         }
-        for link in crate::deeplink::take() {
-            // Opened with a link (a song, a playlist, a Jam invite): that's what's wanted,
-            // not last session's song, even while the link is still being looked up.
-            self.resume_on_open_pending = false;
+        for code in crate::deeplink::take() {
             self.start_hidden = None;
             self.bring_back(ctx, wayland);
-            self.actions.push(Action::OpenLink(link, false));
+            jam::open_link(self, code);
         }
         for a in std::mem::take(&mut self.actions) {
             self.apply(a);
-        }
-        if std::mem::take(&mut self.resume_on_open_pending) {
-            self.resume_on_open();
         }
         jam::tick(self);
         self.poll_offline_play();
@@ -2244,14 +2226,8 @@ impl eframe::App for App {
         if let Some(on) = self.mini.take_request() {
             self.set_mini(ctx, on, now);
         }
-        self.mini.tick(ctx, now, self.fullscreen);
-        self.mini.snap_after_swipe(ctx, frame, now);
+        self.mini.tick(ctx, now);
         self.tray_window(ctx, frame);
-        crate::tray::finish_interaction();
-        #[cfg(target_os = "macos")]
-        self.mini.sync_click_activation(ctx, frame);
-        #[cfg(target_os = "macos")]
-        self.mac_window(ctx);
         self.sync_title(ctx);
         self.window_hidden = self.in_tray || ctx.input(|i| i.viewport().minimized == Some(true));
         // Nothing takes a video's frames now, while its decoder would go on working in bursts.
@@ -2301,12 +2277,11 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         recognize::tick(self, ctx);
-        // Frame pacing: idle costs nothing. While a song plays, every page and the
-        // now-playing view run at ~30 fps so the seekbar glides; a page showing the
-        // playing row's bars runs at 60, and the synced lyrics ask for 60 while they
-        // animate (the karaoke sweep must be smooth), or the screen's rate with "Lyrics at
-        // the screen's refresh rate" on. Paused draws nothing; buffering and the tray poll
-        // at 4 fps. Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
+        // Frame pacing: idle costs nothing. The background drifts slowly, so ~15 fps
+        // reads as smooth on pages; the now-playing view and a page showing the playing
+        // row's bars run at 30 fps, and the synced lyrics ask for 60 while they animate
+        // (the karaoke sweep must be smooth), or the screen's rate with "Lyrics at the
+        // screen's refresh rate" on. Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
         let playing = self.playing();
         if self.window_hidden {
             // In the tray or minimized: nothing to draw, only the player bookkeeping.
@@ -2318,20 +2293,33 @@ impl eframe::App for App {
         } else if playing && widgets::equalizer_shown(ctx) {
             // The playing row's bars need a steady, full rate to read as smooth.
             pace::repaint_after(ctx, Duration::from_millis(16));
-        } else if playing {
-            // The progress line and the time glide with the extrapolated position
-            // (`position_smooth`), which needs a frame to show each step: at 4 fps it stepped.
-            // A line a few pixels a second needs no more than the now-playing view's 30.
-            pace::repaint_after(ctx, Duration::from_millis(33));
-        } else if self.buffering {
+        } else if playing && self.anim_bg && !self.flat_bg && shell::pages_bg_moves(self.look()) {
+            pace::repaint_after(ctx, Duration::from_millis(66));
+        } else if playing || self.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Linux: links asked for this frame are opened with the session's own environment (see `open`).
-        let _links = crate::open::DrainLinks(ctx.clone());
+        #[cfg(target_os = "android")]
+        {
+            let shared = crate::android::take_shared_text();
+            let open_player = self.current().is_some() && crate::android::take_open_player();
+            if crate::android::take_keyboard_pause() || open_player || shared.is_some() {
+                crate::android::keyboard::blur(&ctx);
+                shell::blur_search(self, &ctx);
+            }
+            // A tap on the media notification: straight to the player.
+            if open_player {
+                self.np_open = self.page != Page::Slowdown;
+                self.np_tab = NpTab::Art;
+                self.settings_open = false;
+            }
+            if let Some(text) = shared {
+                transfer::open_shared_playlist(self, &text);
+            }
+        }
         self.shortcuts(&ctx);
         // Full screen is now playing's: whatever closes it (L, a link to a page, the queue
         // emptied under it) leaves full screen too, or the window would stay full screen
@@ -2352,6 +2340,19 @@ impl eframe::App for App {
             return;
         }
         let screen = ctx.content_rect();
+        let form = form::update(&ctx);
+        self.mobile.update(&ctx, form);
+        let touch = form != form::FormFactor::Desktop;
+        let phone = self.mobile.phone();
+        // egui lays the root out over the whole screen: on a touch screen everything goes
+        // inside the system's bars, and only the background reaches under them.
+        let mut inside;
+        let ui = if touch {
+            inside = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+            &mut inside
+        } else {
+            ui
+        };
 
         self.sync_look();
         let look = self.look();
@@ -2383,8 +2384,7 @@ impl eframe::App for App {
             theme::apply_chrome(&ctx, look, self.lyric_prefs.style(look));
             self.chrome_applied = Some(chrome);
         }
-        let accent = self.accent_color();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), self.control_accent()));
         // How far each album or playlist being downloaded has got, for its cover's veil.
         let progress: Arc<Vec<(String, f32)>> = Arc::new(self.download_runs.iter().filter(|r| !r.title.is_empty()).map(|r| (r.key.clone(), r.done as f32 / r.total.max(1) as f32)).collect());
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("download-progress"), progress));
@@ -2406,7 +2406,8 @@ impl eframe::App for App {
         let covered = !self.fullscreen && np >= 1.0;
         titlebar::set_fullscreen(&ctx, self.fullscreen);
         titlebar::set_classic(&ctx, self.classic_titlebar);
-        titlebar::sync(&ctx, layout == mini::Layout::Full);
+        // Mid-switch to or from the mini player, the frame stays as it is.
+        titlebar::sync(&ctx, (layout != mini::Layout::Blank).then_some(layout == mini::Layout::Full));
         dev::dev_memory(&ctx, now);
         dev::dev_probe(&ctx);
         if layout == mini::Layout::Mini && mini::video_active() {
@@ -2420,7 +2421,7 @@ impl eframe::App for App {
             return;
         }
         if layout == mini::Layout::Mini && mini::pill_active() {
-            mini::pill(self, ui, frame, now);
+            mini::pill(self, ui, now);
             dev_screenshot(&ctx, now);
             self.autoscroll.after_frame(&ctx);
             return;
@@ -2440,15 +2441,16 @@ impl eframe::App for App {
             return;
         }
         // Now playing all the way up paints over all of it, under the player bar too.
-        if np >= 1.0 {
+        if np >= 1.0 && !touch {
             // Not drawn, but now playing's own backdrop runs on the same clock.
             shell::background_clock(self, now);
         } else {
-            shell::background(self, ui, screen, now);
+            // The whole screen, which on a desktop is `screen`.
+            shell::background(self, ui, ctx.viewport_rect(), now);
         }
         if !self.fullscreen && !covered {
             // The top of the window, down to the search box's row: what's on it comes after.
-            titlebar::drag_area_over_search(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main");
+            titlebar::drag_area(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main");
         }
         let mut floating_slot = None;
         // While now playing is up or on its way, it's one sheet over the whole window, the
@@ -2459,7 +2461,7 @@ impl eframe::App for App {
             ctx.set_sublayer(nowplaying::layer(), bar);
             bar
         });
-        if !self.fullscreen {
+        if !self.fullscreen && !phone {
             let pages = theme::set_mode(&ctx, bar_light);
             let floating = look.chrome.player_bar == crate::preset::PlayerBar::Floating;
             let bar_alpha = app_style.bar_alpha.clamp(0.0, 1.0);
@@ -2469,7 +2471,7 @@ impl eframe::App for App {
             } else {
                 let fill = match look.chrome.bar_np_alpha.filter(|_| self.np_open) {
                     Some(a) => theme::shade(a),
-                    None => shell::bar_fill(shell::flat_bar_color(self), look, bar_alpha),
+                    None => shell::bar_fill(look, bar_alpha),
                 };
                 let mut f = egui::Frame::new().fill(fill);
                 if (app_style.bar_border || look.chrome.bar_border_alpha.is_some()) && (look.chrome.bar_np_border || !self.np_open) && !look.chrome.bar_edge_top {
@@ -2508,14 +2510,17 @@ impl eframe::App for App {
         if self.fullscreen || covered {
             shell::sidebar_resize_settle(self, &ctx);
         }
-        if !self.fullscreen && !covered {
+        if phone && !self.fullscreen {
+            mobile::shell(self, ui, over_np, bar_light, light, covered, now);
+        }
+        if !self.fullscreen && !covered && !phone {
             use crate::preset::SidebarStyle;
             let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
             // Clear over the top of a page, filling in as it scrolls.
             let side_alpha = if app_style.nav_item.scroll_fill { side_alpha * (self.page_scrolled / 40.0).clamp(0.0, 1.0) } else { side_alpha };
             // The logo's row is 32 points tall.
-            // On macOS the window controls and sidebar toggle occupy the row above it.
-            let below = if cfg!(target_os = "macos") { titlebar::HEIGHT as i8 } else { 0 };
+            // On macOS it starts below the traffic lights, which have the top row to themselves.
+            let below = titlebar::below_lights(&ctx) as i8;
             let side_margin = egui::Margin { left: 14, right: 14, top: titlebar::top_margin(16, 32.0) + below, bottom: 16 };
             let border = egui::Stroke::new(if app_style.sidebar_border > 0.0 { 1.0 } else { 0.0 }, theme::glass(app_style.sidebar_border));
             let side_frame = match app_style.sidebar {
@@ -2531,8 +2536,7 @@ impl eframe::App for App {
             };
             // As wide as it's drawn: the rail's width once collapsed.
             let full_side = shell::sidebar_w(self, &ctx);
-            let collapse = shell::sidebar_collapse(self, &ctx);
-            let side_w = full_side - (full_side - shell::rail_w(self)) * collapse;
+            let side_w = full_side - (full_side - shell::rail_w(self)) * shell::sidebar_collapse(self, &ctx);
             let side = egui::Panel::left("nav").resizable(false)
                 .exact_size(side_w)
                 .frame(side_frame)
@@ -2549,7 +2553,7 @@ impl eframe::App for App {
                     shell::sidebar(self, ui)
                 });
             // Once it's all the way open, and Now Playing isn't over it: its edge drags.
-            if collapse < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
+            if !touch && shell::sidebar_collapse(self, &ctx) < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
                 shell::sidebar_resize_handle(self, &ctx, side.response.rect - side_frame.outer_margin);
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
@@ -2585,7 +2589,7 @@ impl eframe::App for App {
                 }
             }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
-            let _content = egui::CentralPanel::default()
+            egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(sheet.0).corner_radius(egui::CornerRadius { nw: sheet.1, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 }))
                 .show(ui, |ui| {
                     let glass = crate::shader::glass_ready() && !light;
@@ -2596,10 +2600,10 @@ impl eframe::App for App {
                     let page_id = egui::Id::unique("main-page");
                     if !under_top && !under_bar {
                         self.page_insets = [0.0, 0.0];
-                        let back = shell::top_bar(self, ui);
+                        shell::top_bar(self, ui);
                         ui.add_space(6.0);
                         ui.scope_builder(egui::UiBuilder::new().scope_id(page_id), |ui| pages::page(self, ui, now));
-                        return back;
+                        return;
                     }
                     // The page first, running under the glass, then what's over it.
                     let panel = ui.max_rect();
@@ -2613,18 +2617,12 @@ impl eframe::App for App {
                     pages::page(self, &mut page_ui, now);
                     if under_top {
                         // Dragging the window still works over what's scrolled up there.
-                        titlebar::drag_area_over_search(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main-over");
+                        titlebar::drag_area(ui, egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), titlebar::HEIGHT)), "main-over");
                     }
                     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(panel));
                     row.set_clip_rect(egui::Rect::from_min_max(screen.min, panel.max));
-                    shell::top_bar(self, &mut row)
+                    shell::top_bar(self, &mut row);
                 });
-            #[cfg(target_os = "macos")]
-            {
-                let open_right = side.response.rect.left() + full_side - f32::from(side_frame.outer_margin.right);
-                let r = titlebar::sidebar_button_rect(&ctx, open_right, _content.inner, collapse);
-                shell::macos_sidebar_button(self, ui, r);
-            }
         }
         if let Some(r) = floating_slot {
             let mut builder = egui::UiBuilder::new().max_rect(r);
@@ -2661,6 +2659,7 @@ impl eframe::App for App {
         }
         theme::set_mode(&ctx, bar_light);
         self.draw_dialog(&ctx);
+        mix_editor::show(self, &ctx);
         palette::show(self, &ctx);
         hotkeys::capture_dialog(self, &ctx);
         notes::card(self, &ctx);
@@ -2683,35 +2682,26 @@ impl eframe::App for App {
         }
         // Whether anything took the autoscroll's nudge, and its marker over everything.
         self.autoscroll.after_frame(&ctx);
-        // Last, so it wins over whatever pointer a hover asked for.
-        pointer_hide::after_frame(&ctx, self.fullscreen, self.autoscroll.active(), now);
         // Next frame's root starts from the pages' mode.
         theme::set_mode(&ctx, light);
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.zoom = ctx.zoom_factor();
+        #[cfg(target_os = "android")]
+        crate::android::input(ctx, raw);
         dev::dev_script(ctx, raw);
-        if self.focus_mini_active
-            && raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
-        {
-            self.focus_mini_interacted = true;
-        }
+        mobile::back_key(self, ctx, raw);
         row_drag::note_pointer(ctx, &raw.events);
-        pointer_hide::note_input(ctx, &raw.events);
         // Dev hook: YTM_LOG_WHEEL=1 logs the wheel events the window sends.
         if dev_var("YTM_LOG_WHEEL").is_some() {
             for e in raw.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })) {
                 log::info!("wheel t={:.3} {e:?}", raw.time.unwrap_or(0.0));
             }
         }
-        // A two-finger swipe over the mini player owns the gesture before the playback controls.
-        self.mini.swipe_input(ctx, raw);
-        // Ahead of smooth scrolling: the wheel over a cover sets the volume, and over a seek
-        // bar seeks, rather than scrolls. Not while autoscroll is on, which drops the wheel.
-        let bars = std::mem::take(&mut self.seek_wheel.drawn);
+        // Ahead of smooth scrolling: the wheel over a seek bar seeks rather than scrolls.
+        // Not while autoscroll is on, which drops the wheel.
         if !self.autoscroll.active() {
-            self.volume_by_wheel(ctx, &mut raw.events, raw.time.unwrap_or(0.0), &bars);
             self.seek_by_wheel(ctx, &mut raw.events, raw.time.unwrap_or(0.0));
         }
         let viewport_h = raw.screen_rect.map_or(800.0, |r| r.height());
@@ -2754,7 +2744,6 @@ impl eframe::App for App {
         let b = |v: bool| if v { "1" } else { "0" }.to_owned();
         storage.set_string("autoplay", b(self.autoplay));
         storage.set_string("smart_shuffle", b(self.smart_shuffle));
-        storage.set_string("shuffle_unplayed_albums", b(self.shuffle_unplayed_albums));
         storage.set_string("jam_name", self.jam.name.clone());
         let cache = self.logged_in.then(|| AccountCache {
             name: self.account_name.clone(),
@@ -2764,11 +2753,8 @@ impl eframe::App for App {
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
         storage.set_string("normalize", self.normalize.key().to_owned());
         storage.set_string("log_volume", b(self.log_volume));
-        storage.set_string("volume_step", self.volume_step.to_string());
         storage.set_string("pause_fade", b(self.pause_fade));
         storage.set_string("skip_silence", b(self.skip_silence));
-        storage.set_string("pick_up_queue", b(self.pick_up_queue));
-        storage.set_string("resume_on_open", b(self.resume_on_open));
         storage.set_string("keep_screen_on", b(self.keep_screen_on));
         storage.set_string("high_quality", b(self.high_quality));
         storage.set_string("backup_stream", b(self.backup_stream));
@@ -2784,7 +2770,7 @@ impl eframe::App for App {
         self.rating_settings.save(storage);
         storage.set_string("list_sorts", serde_json::to_string(&self.find.sorts).unwrap_or_default());
         storage.set_string("pinned_playlists", serde_json::to_string(&self.pinned).unwrap_or_default());
-        storage.set_string("podcasts", b(self.show_podcasts));
+        storage.set_string(PODCASTS_SETTING, b(self.show_podcasts));
         storage.set_string("comments", b(self.show_comments));
         storage.set_string("restricted_mode", b(self.restricted_mode));
         storage.set_string("content_language", self.locale.hl.to_owned());
@@ -2807,9 +2793,6 @@ impl eframe::App for App {
                 storage.set_string("window", w.clone());
             }
         } else {
-            if let Some(area) = crate::fullscreen::work_area() {
-                keep_maximized_on(storage, area);
-            }
             self.good_window = storage.get_string("window");
         }
         // In the mini player, the full window's place is the one to reopen at.
@@ -2819,7 +2802,6 @@ impl eframe::App for App {
             self.good_window = Some(w);
         }
         storage.set_string("close_to_tray", b(self.close_to_tray));
-        storage.set_string("auto_mini_on_focus_loss", b(self.auto_mini_on_focus_loss));
         storage.set_string("autostart", self.autostart.key().to_owned());
         storage.set_string("tray_click_plays", b(self.tray_click_plays));
         storage.set_string("mini_x11", b(self.mini_x11));
@@ -2827,8 +2809,6 @@ impl eframe::App for App {
         let start = START_PAGES.iter().find(|(.., p)| *p == self.start_page).map_or("home", |(k, ..)| k);
         storage.set_string("start_page", start.to_owned());
         storage.set_string("sidebar_collapsed", b(self.sidebar_collapsed));
-        storage.set_string("youtube_links", b(self.youtube_links));
-        storage.set_string("hidden_home_sections", serde_json::to_string(&self.hidden_home).unwrap_or_default());
         // Pretend versions (dev hook) mustn't decide the real "what's new".
         if std::env::var_os("YTM_UPDATE_AS").is_none() {
             storage.set_string("last_version", crate::update::current_version());
@@ -2866,7 +2846,6 @@ impl eframe::App for App {
         storage.set_string("visualizer", b(self.visualizer));
         storage.set_string("dim_bright", b(self.dim_bright));
         storage.set_string("smooth_scroll", b(self.smooth_scroll));
-        storage.set_string("rubber_band", b(self.rubber_band));
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
         storage.set_string("time_left", b(self.time_left));
@@ -2876,8 +2855,12 @@ impl eframe::App for App {
         storage.set_string("gapless", b(self.gapless));
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
-        storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());
         storage.set_string("crossfade_skips", b(self.crossfade_skips));
+        storage.set_string("mixed_playlists", serde_json::to_string(&self.mixed_playlists).unwrap_or_default());
+        if let Some(stats) = self.playlist_stats.saved_cache() {
+            storage.set_string("playlist_track_info", stats);
+        }
+        storage.set_string("playlist_transitions", serde_json::to_string(&self.saved_transitions).unwrap_or_default());
         storage.set_string("eq", b(self.eq_on));
         storage.set_string("eq_gains", self.eq_gains.map(|g| g.to_string()).join(","));
         storage.set_string("eq_no_clip", b(self.eq_no_clip));
@@ -2899,13 +2882,16 @@ impl eframe::App for App {
         // Background test runs leave the user's real "last song" alone unless asked, and
         // where long tracks were left.
         let test_run = std::env::var_os("YTM_BACKGROUND").is_some() && std::env::var_os("YTM_SAVE_SESSION").is_none();
-        if let Some(s) = self.session_json().filter(|_| !test_run) {
-            storage.set_string(SESSION_KEY, s);
-        }
         if !test_run {
+            storage.set_string(SESSION_KEY, self.session_json(false).unwrap_or_default());
+            if theme::af::ACTIVE {
+                storage.set_string("slowdown_session", self.session_json(true).unwrap_or_default());
+            }
             self.note_where_left();
             storage.set_string("resume_points", serde_json::to_string(&self.resume).unwrap_or_default());
-            storage.set_string("playlist_left_at", serde_json::to_string(&self.left_lists).unwrap_or_default());
+            if theme::af::ACTIVE && let Ok(json) = serde_json::to_string(&self.recent) {
+                storage.set_string("recent_home", json);
+            }
         }
     }
 
@@ -2930,6 +2916,8 @@ impl eframe::App for App {
 }
 
 const SESSION_KEY: &str = "session";
+// On Android the old key was saved even when the listener had never seen the toggle.
+const PODCASTS_SETTING: &str = if theme::af::ACTIVE { "af_show_podcasts" } else { "podcasts" };
 
 /// The heights offered for music videos. Decoding is on the CPU: 720p is easy, 1080p takes
 /// about three times as much.
@@ -2941,6 +2929,11 @@ const VIDEO_QUALITIES: [u32; 4] = [1080, 720, 480, 360];
 /// run at the screen's rate.
 fn frame_pace(raw: &egui::RawInput, full_rate: bool) {
     use egui::Event as E;
+    // A phone's frames are paced by its screen's vsync. Held to 60 here, a coasting list
+    // (no input while it coasts) stuttered, and never ran at a faster screen's rate.
+    if cfg!(target_os = "android") {
+        return;
+    }
     struct State {
         last: Option<std::time::Instant>,
         geometry: Option<(Option<egui::Rect>, Option<egui::Rect>)>,
@@ -3029,23 +3022,19 @@ struct AccountCache {
 struct Session {
     queue: Vec<Track>,
     index: usize,
-    position_ms: u64,
-    duration_ms: u64,
-    #[serde(default)]
-    listened_at: u64,
-    /// The song version that was playing for the current music video (or the music video
-    /// for the current song): the position is its.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    playing_as: Option<Track>,
+    #[serde(flatten)]
+    point: playback::PlaybackPoint,
     /// Shuffled: the order to go back to, so shuffle is still on after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unshuffled: Option<Vec<String>>,
     /// Shuffled: the songs Smart shuffle mixed in, which shuffle going off takes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mixed: Vec<String>,
-    /// The list the queue was started from.
+    /// The playlist's mix setting follows its queue when playback is restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    list: Option<queue::QueueList>,
+    mixed_playlist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slowdown: Option<(String, String, bool)>,
 }
 
 /// When the sleep timer pauses: at a moment (the audio thread pauses then, see
@@ -3062,14 +3051,6 @@ struct PlayingAs {
     generation: u64,
     listed: String,
     song: Track,
-}
-
-/// The Song/Video switch's choice for the play of `listed`: the music video, or its song
-/// version. Kept apart from the "Show music videos" setting, which is the default for a
-/// new play.
-struct VideoChoice {
-    listed: String,
-    video: bool,
 }
 
 /// The next track staged into the audio engine for gapless handoff behind `after`.
@@ -3108,74 +3089,17 @@ fn fit_window_to_monitor(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(done, true));
     // A saved size below the minimum (closed while minimized saves a tiny one, which
     // eframe restores as-is) would open a window too small to see: start over centred.
-    let min = egui::Vec2::from(crate::MIN_SIZE);
+    let min = egui::Vec2::from(crate::min_size());
     if maximized != Some(true) && (outer.width() < min.x || outer.height() < min.y) {
-        // On its own monitor, which on a second one doesn't start at the desktop's (0, 0).
-        // Only Windows says where that is; elsewhere the monitor's size from there.
-        let ppp = ctx.pixels_per_point();
-        let area = crate::fullscreen::work_area()
-            .map_or(egui::Rect::from_min_size(egui::Pos2::ZERO, monitor), |r| egui::Rect::from_min_max(r.min / ppp, r.max / ppp));
-        let Some(size) = reset_size(area, min) else {
-            // Even the minimum doesn't fit this monitor (a small one, zoomed in): grown, it
-            // would reach onto the next one. Still tiny and on it, it's maximized there.
-            log::info!("window {outer:?} is below the minimum size, which doesn't fit {area:?}; maximizing");
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-            return;
-        };
-        log::info!("window {outer:?} is below the minimum size; resetting to {size:?} in {area:?}");
-        // Moved first: grown where it was, it could reach onto the next monitor and take
-        // that one's scale before the move (in points) is converted.
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(centered_in(area, size)));
+        let size = egui::Vec2::from(crate::DEFAULT_SIZE).min(monitor * 0.9).max(min);
+        log::info!("window {outer:?} is below the minimum size; resetting to {size:?}");
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((monitor - size) / 2.0).max(egui::Vec2::ZERO).to_pos2()));
         return;
     }
     if maximized != Some(true) && too_big(outer.size(), monitor) {
         log::info!("window {outer:?} exceeds monitor {monitor:?}; maximizing");
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-    }
-}
-
-/// The size a too-small window starts over at on a monitor's work `area`, or `None` when
-/// even the `min`imum doesn't fit there.
-fn reset_size(area: egui::Rect, min: egui::Vec2) -> Option<egui::Vec2> {
-    let size = egui::Vec2::from(crate::DEFAULT_SIZE).min(area.size() * 0.9).max(min);
-    (size.x <= area.width() && size.y <= area.height()).then_some(size)
-}
-
-/// The corner of a window of `size` in the middle of `area` (a monitor's, placed on the
-/// whole desktop), kept inside it from the top left.
-fn centered_in(area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
-    (area.center() - size / 2.0).max(area.min)
-}
-
-/// eframe's saved window geometry ("window"), to move its normal place.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedWindow {
-    normal_geometry: SavedGeometry,
-    fullscreen: bool,
-    maximized: bool,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedGeometry {
-    outer_position_pixels: Option<egui::Pos2>,
-    scale_factor: f32,
-    inner_size_points: egui::Vec2,
-}
-
-/// eframe notes a window's normal place only when it saves, and keeps that one while the
-/// window is maximized. One maximized on another monitor before a save noted it there
-/// (dragged onto that monitor's top edge, or moved with Win+Shift+arrow) was saved with
-/// its place on the monitor it left, so it reopened maximized on that one (#702). Its
-/// normal place goes to the middle of the work `area` (pixels) it's maximized on instead.
-fn keep_maximized_on(storage: &mut dyn eframe::Storage, area: egui::Rect) {
-    let Some(mut w) = eframe::get_value::<SavedWindow>(storage, "window") else { return };
-    let g = &mut w.normal_geometry;
-    let Some(pos) = g.outer_position_pixels else { return };
-    let size = g.inner_size_points * g.scale_factor;
-    if w.maximized && !area.contains(egui::Rect::from_min_size(pos, size).center()) {
-        g.outer_position_pixels = Some(centered_in(area, size).round());
-        eframe::set_value(storage, "window", &w);
     }
 }
 
@@ -3204,26 +3128,19 @@ pub fn fmt_time(secs: u32) -> String {
 /// seconds of both, so the time so far and the time left add up to the length; never
 /// past it.
 fn fmt_left(pos: f32, total: f32, left: bool) -> Option<String> {
-    // At the end it's none, though the length was rounded up past it.
-    (left && total > 0.0).then(|| format!("-{}", fmt_time(if pos >= total { 0 } else { whole_length(total).saturating_sub(pos as u32) })))
-}
-
-/// A stream's length in whole seconds, rounded as the song's listed length is: cut short,
-/// 369.6 s read 6:09 beside the 6:10 in its row.
-fn whole_length(total: f32) -> u32 {
-    total.round() as u32
+    (left && total > 0.0).then(|| format!("-{}", fmt_time((total as u32).saturating_sub(pos as u32))))
 }
 
 /// The right end of a time split along a seek bar: the song's length, or with `left` the
 /// time still to go ("0:36 ... -0:51").
 pub fn fmt_end(pos: f32, total: f32, left: bool) -> String {
-    fmt_left(pos, total, left).unwrap_or_else(|| fmt_time(whole_length(total)))
+    fmt_left(pos, total, left).unwrap_or_else(|| fmt_time(total as u32))
 }
 
 /// A running time as one label: "0:36 / 1:27", or with `left` the time still to go of
 /// the length ("-0:51 / 1:27"), so one side runs and the other stays put either way.
 pub fn fmt_running(pos: f32, total: f32, left: bool) -> String {
-    format!("{} / {}", fmt_left(pos, total, left).unwrap_or_else(|| fmt_time(pos as u32)), fmt_time(whole_length(total)))
+    format!("{} / {}", fmt_left(pos, total, left).unwrap_or_else(|| fmt_time(pos as u32)), fmt_time(total as u32))
 }
 
 /// While a page says YouTube Music can't be reached, the first check whether it can be
@@ -3287,16 +3204,14 @@ mod time_tests {
 
     #[test]
     fn the_time_left_adds_up_to_the_length() {
-        // 87.9 s is 1:28, as a song's listed length rounds it: 0:36 gone, 0:52 to go.
-        assert_eq!(fmt_end(36.7, 87.9, false), "1:28");
-        assert_eq!(fmt_end(36.7, 87.9, true), "-0:52");
-        assert_eq!(fmt_end(0.0, 369.6, false), "6:10");
+        assert_eq!(fmt_end(36.7, 87.9, false), "1:27");
+        assert_eq!(fmt_end(36.7, 87.9, true), "-0:51");
         assert_eq!(fmt_end(0.0, 3725.0, true), "-62:05");
         // At the very end, and a position a hair past it.
         assert_eq!(fmt_end(87.9, 87.9, true), "-0:00");
         assert_eq!(fmt_end(90.0, 87.9, true), "-0:00");
         // A known length under a second is still one, with its time left.
-        assert_eq!(fmt_end(0.2, 0.9, true), "-0:01");
+        assert_eq!(fmt_end(0.2, 0.9, true), "-0:00");
         // No length (a live stream, or not known yet): nothing negative.
         assert_eq!(fmt_end(12.0, 0.0, true), "0:00");
         assert_eq!(fmt_end(f32::NAN, f32::NAN, true), "0:00");
@@ -3320,7 +3235,7 @@ mod session_tests {
     fn sessions_saved_before_song_versions_still_load() {
         let old = r#"{"queue":[{"id":"a","title":"A","artists":[],"album":null,"duration":null,"thumbs":[],"track_nr":null,"plays":null}],"index":0,"position_ms":5000,"duration_ms":0}"#;
         let s: Session = serde_json::from_str(old).unwrap();
-        assert!(!s.queue[0].music_video && !s.queue[0].explicit && s.playing_as.is_none());
+        assert!(!s.queue[0].music_video && !s.queue[0].explicit && s.point.playing_as.is_none());
         // A song (or a session without a song version) saves as before, so an older
         // version, or a jam guest on one, reads it too.
         let saved = serde_json::to_string(&s).unwrap();
@@ -3338,77 +3253,8 @@ mod session_tests {
 
 #[cfg(test)]
 mod window_tests {
-    use super::{centered_in, keep_maximized_on, reset_size, too_big};
-    use eframe::Storage as _;
-    use egui::{Rect, pos2, vec2};
-
-    /// Settings as eframe keeps them: strings by key.
-    #[derive(Default)]
-    struct Strings(std::collections::HashMap<String, String>);
-
-    impl eframe::Storage for Strings {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.to_owned(), value);
-        }
-        fn remove_string(&mut self, key: &str) {
-            self.0.remove(key);
-        }
-        fn flush(&mut self) {}
-    }
-
-    #[test]
-    fn a_maximized_window_reopens_on_the_monitor_it_was_maximized_on() {
-        // #702's: a main monitor at 125%, and a second one right of it. eframe saved the
-        // window maximized on the second with its normal place still on the main one.
-        let main = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1032.0));
-        let second = Rect::from_min_max(pos2(1920.0, 0.0), pos2(3840.0, 1032.0));
-        let saved = |maximized: bool| {
-            format!("(normal_geometry:(outer_position_pixels:Some((x:160.0,y:160.0)),scale_factor:1.25,inner_size_points:(x:1200.0,y:780.0)),fullscreen:false,maximized:{maximized})")
-        };
-        let mut s = Strings::default();
-        s.set_string("window", saved(true));
-        keep_maximized_on(&mut s, second);
-        let moved = "(normal_geometry:(outer_position_pixels:Some((x:2130.0,y:29.0)),scale_factor:1.25,inner_size_points:(x:1200.0,y:780.0)),fullscreen:false,maximized:true)";
-        assert_eq!(s.get_string("window").as_deref(), Some(moved));
-        // There now, it stays.
-        keep_maximized_on(&mut s, second);
-        assert_eq!(s.get_string("window").as_deref(), Some(moved));
-        // Maximized on the monitor its place is on, or not maximized: as eframe saved it.
-        for (window, area) in [(saved(true), main), (saved(false), second)] {
-            s.set_string("window", window.clone());
-            keep_maximized_on(&mut s, area);
-            assert_eq!(s.get_string("window"), Some(window));
-        }
-    }
-
-    #[test]
-    fn a_window_reset_at_start_stays_on_its_own_monitor() {
-        let size = vec2(1200.0, 780.0);
-        // The main monitor.
-        assert_eq!(centered_in(Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1040.0)), size), pos2(360.0, 130.0));
-        // A second one left of it, at negative x.
-        assert_eq!(centered_in(Rect::from_min_size(pos2(-2560.0, 0.0), vec2(2560.0, 1400.0)), size), pos2(-1880.0, 310.0));
-        // Right of it.
-        assert_eq!(centered_in(Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1400.0)), size), pos2(2600.0, 310.0));
-        // Stacked above it, and below.
-        assert_eq!(centered_in(Rect::from_min_size(pos2(0.0, -1440.0), vec2(2560.0, 1400.0)), size), pos2(680.0, -1130.0));
-        assert_eq!(centered_in(Rect::from_min_size(pos2(0.0, 1080.0), vec2(1920.0, 1040.0)), size), pos2(360.0, 1210.0));
-        // A monitor smaller than the window: its corner stays on that monitor.
-        assert_eq!(centered_in(Rect::from_min_size(pos2(-1024.0, 0.0), vec2(1024.0, 728.0)), size), pos2(-1024.0, 0.0));
-    }
-
-    #[test]
-    fn a_window_reset_fits_its_monitor_or_maximizes() {
-        let min = vec2(760.0, 480.0);
-        assert_eq!(reset_size(Rect::from_min_size(pos2(2560.0, 192.0), vec2(1920.0, 1032.0)), min), Some(vec2(1200.0, 780.0)));
-        // A small monitor: the minimum, which still fits.
-        assert_eq!(reset_size(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 560.0)), min), Some(vec2(760.0, 504.0)));
-        // A 720x1280 portrait one at 200%: 360 points wide, so not even the minimum fits.
-        assert_eq!(reset_size(Rect::from_min_size(pos2(-360.0, 150.0), vec2(360.0, 620.0)), min), None);
-    }
+    use super::too_big;
+    use egui::vec2;
 
     #[test]
     fn only_a_window_larger_than_its_monitor_is_maximized_at_start() {
@@ -3458,140 +3304,6 @@ mod start_page_tests {
         assert_eq!(start_page(&Page::Explore, false, false), Page::Explore);
         assert_eq!(start_page(&lib(LibTab::Podcasts), true, false), Page::Home);
         assert_eq!(start_page(&lib(LibTab::Podcasts), true, true), lib(LibTab::Podcasts));
-    }
-}
-
-#[cfg(test)]
-mod focus_mini_tests {
-    use super::{FocusChange, WindowAvailability, auto_mini_allowed, focus_mini_request};
-
-    const SHOWN: WindowAvailability = WindowAvailability { busy: false, hidden: false, fullscreen: false };
-    const MINI: WindowAvailability = WindowAvailability { busy: true, hidden: false, fullscreen: false };
-
-    /// The focus state, a frame at a time.
-    #[derive(Default)]
-    struct Focus {
-        active: bool,
-        interacted: bool,
-        restore_at: Option<f64>,
-        switch_at: Option<f64>,
-    }
-
-    impl Focus {
-        fn frame(&mut self, enabled: bool, window: WindowAvailability, lost: bool, regained: bool, now: f64) -> Option<bool> {
-            focus_mini_request(
-                enabled,
-                &mut self.active,
-                &mut self.interacted,
-                &mut self.restore_at,
-                &mut self.switch_at,
-                window,
-                FocusChange { lost, regained, now },
-            )
-        }
-    }
-
-    #[test]
-    fn sign_in_windows_suppress_auto_mini_until_all_are_closed() {
-        for (enabled, google, spotify, allowed) in [
-            (true, false, false, true),
-            (true, true, false, false),
-            (true, false, true, false),
-            (true, true, true, false),
-            (false, false, false, false),
-        ] {
-            let enabled = auto_mini_allowed(enabled, google, spotify, false, false);
-            let mut f = Focus::default();
-            assert_eq!(f.frame(enabled, SHOWN, true, false, 0.0), None);
-            assert_eq!(f.frame(enabled, SHOWN, false, false, 0.1), allowed.then_some(true));
-            assert_eq!(f.active, allowed);
-        }
-    }
-
-    #[test]
-    fn switches_only_when_enabled_and_restores_on_activation() {
-        let mut f = Focus::default();
-        assert_eq!(f.frame(true, SHOWN, true, false, 0.0), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 0.05), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 0.1), Some(true));
-        assert!(f.active);
-        assert_eq!(f.frame(true, MINI, false, true, 1.0), None);
-        assert_eq!(f.frame(true, MINI, false, false, 1.05), Some(false));
-        assert!(!f.active);
-    }
-
-    #[test]
-    fn restoring_a_minimized_window_does_not_flash_the_mini_player() {
-        // No frames run while minimized: the first one after restoring still sees the focus
-        // lost back then, and the next one sees it come back.
-        let mut f = Focus::default();
-        assert_eq!(f.frame(true, SHOWN, true, false, 10.0), None);
-        assert_eq!(f.frame(true, SHOWN, false, true, 10.02), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 10.5), None);
-        assert!(!f.active);
-    }
-
-    #[test]
-    fn a_switch_that_waited_behind_a_minimized_window_waits_again() {
-        let mut f = Focus::default();
-        assert_eq!(f.frame(true, SHOWN, true, false, 0.0), None);
-        // Minimized right after; the next frame comes on restoring, with focus coming back.
-        assert_eq!(f.frame(true, SHOWN, false, false, 5.0), None);
-        assert_eq!(f.frame(true, SHOWN, false, true, 5.02), None);
-        assert!(!f.active);
-        // Restored without focus: it still switches, a moment later.
-        let mut f = Focus::default();
-        assert_eq!(f.frame(true, SHOWN, true, false, 0.0), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 5.0), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 5.1), Some(true));
-    }
-
-    #[test]
-    fn minimizing_cancels_a_pending_switch() {
-        let mut f = Focus::default();
-        assert_eq!(f.frame(true, SHOWN, true, false, 0.0), None);
-        let hidden = WindowAvailability { busy: false, hidden: true, fullscreen: false };
-        assert_eq!(f.frame(true, hidden, false, false, 0.05), None);
-        assert_eq!(f.frame(true, SHOWN, false, false, 0.2), None);
-        assert!(!f.active);
-    }
-
-    #[test]
-    fn clicking_the_mini_player_keeps_it_open() {
-        let mut f = Focus { active: true, ..Focus::default() };
-        assert_eq!(f.frame(true, MINI, false, true, 1.0), None);
-        f.interacted = true;
-        assert_eq!(f.frame(true, MINI, false, false, 1.05), None);
-        assert!(f.active);
-        assert!(!f.interacted);
-    }
-
-    #[test]
-    fn tray_interaction_suppresses_auto_mini() {
-        assert!(!auto_mini_allowed(true, false, false, true, false));
-        assert!(auto_mini_allowed(true, false, false, false, false));
-    }
-
-    #[test]
-    fn an_open_file_picker_suppresses_auto_mini() {
-        assert!(!auto_mini_allowed(true, false, false, false, true));
-        let open = || super::PICKERS_OPEN.load(std::sync::atomic::Ordering::Relaxed) > 0;
-        assert!(super::picking(open));
-        assert!(!open());
-    }
-
-    #[test]
-    fn unavailable_full_windows_do_not_switch() {
-        for (busy, hidden, fullscreen) in [(true, false, false), (false, true, false), (false, false, true)] {
-            let window = WindowAvailability { busy, hidden, fullscreen };
-            let mut f = Focus::default();
-            assert_eq!(f.frame(true, window, true, false, 0.0), None);
-            assert_eq!(f.frame(true, window, false, false, 0.1), None);
-            assert!(!f.active);
-        }
-        let mut f = Focus::default();
-        assert_eq!(f.frame(false, SHOWN, true, false, 0.0), None);
-        assert_eq!(f.frame(false, SHOWN, false, false, 0.1), None);
     }
 }
 

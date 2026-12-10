@@ -1,0 +1,22 @@
+<resources>
+    <string name="widget_brand" translatable="false">(AF)</string>
+    <string name="widget_name">Air Frecuency · Player</string>
+    <string name="widget_description">Cover, synced lyrics and playback controls</string>
+    <string name="widget_open">Open the player</string>
+    <string name="widget_previous">Previous track</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_next">Next track</string>
+    <string name="widget_save">Save to Liked Music</string>
+    <string name="widget_saved">Saved to Liked Music</string>
+    <string name="widget_sign_in">Open the player to sign in</string>
+    <string name="widget_idle">Play a song</string>
+    <string name="widget_loading">Finding lyrics…</string>
+    <string name="widget_no_sync">No synced lyrics</string>
+    <string name="widget_break">♪</string>
+    <string name="wallpaper_name">Song colors</string>
+    <string name="wallpaper_desc">A wallpaper that follows the colors of the current cover.</string>
+    <string name="wallpaper_photo_saved">Photo saved</string>
+    <string name="wallpaper_photo_error">Could not open this photo</string>
+    <string name="wallpaper_picker_error">Wallpaper picker unavailable</string>
+</resources>

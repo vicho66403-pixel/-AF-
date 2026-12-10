@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher monogram sized for Android's notification icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.9,13.4 H10.9 C5.7,20.5 5.1,28.5 8.6,34.6 H4.5 C0,27.1 1.6,19.2 6.9,13.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M16.2,14.3 H24.2 L24,33.9 H18.9 V30.1 H15.7 L14.3,33.9 H9.4 Z M19.3,18.7 L16.8,25.9 H19.1 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M28.4,14.3 H38.8 L38,18.5 H32.7 L32.2,21.9 H37.3 L36.3,26.5 H31.2 L29.9,33.9 H24.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M39.4,13.2 H43.5 C47.2,19.7 46.8,28.5 42.6,34.8 H38 C42.4,28.3 42.5,20.1 39.4,13.2 Z" />
+</vector>
