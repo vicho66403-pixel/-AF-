@@ -48,4 +48,4 @@ Las funciones de letras y las integraciones opcionales pueden consultar servicio
 
 ## Licencia
 
-El código se distribuye bajo la licencia [GPL-3.0](LICENSE) y conserva los avisos de autoría del proyecto original. Los componentes de terceros conservan sus propias licencias. Las marcas, portadas, letras y grabaciones corresponden a sus respectivos titulares.
+El código se distribuye bajo la licencia [GPL-3.0](LICENSE) y conserva los avisos de autoría del proyecto original. Los componentes de terceros conservan sus propias licencias. Las marcas, portadas, letras y grabaciones corresponden a sus respectivos titulares..
