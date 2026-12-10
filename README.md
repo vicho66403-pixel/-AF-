@@ -1,97 +1,51 @@
 <div align="center">
-  <img src="assets/icon/icon.png" alt="Ícone do ytm-rs" width="96">
-  <h1>ytm-rs para Android</h1>
-  <p><strong>YouTube Music em um app nativo e leve, no celular.</strong></p>
-  <p>Escrito em Rust com egui. Sem Electron e sem o site rodando dentro do app.</p>
+  <img src="android/app/src/main/res/drawable-nodpi/af_launcher_disc.png" alt="Logotipo (AF) de Air Frecuency" width="128">
+  <h1>Air Frecuency</h1>
+  <p><strong>Cliente independiente de YouTube Music para Android.</strong></p>
 </div>
 
-Este repositório é um **port para Android** do [ytm-rs](https://github.com/grapedjuice/ytm-rs), de [grapedjuice](https://github.com/grapedjuice), um cliente de YouTube Music para computador. O port é de **Juan Souza Couto** ([americanoow](https://github.com/americanoow)).
+Air Frecuency permite escuchar música, organizar tu biblioteca y descubrir qué poner después. La aplicación está desarrollada en Rust con egui y se basa en el port para Android de Juan Souza Couto y en el proyecto ytm-rs de grapedjuice. [Port para Android](https://github.com/americanoow/ytm-android) · [ytm-rs](https://github.com/grapedjuice/ytm-rs)
 
-> Projeto não oficial. Não tem ligação com o Google nem com o YouTube.
+## Qué puedes hacer
 
-## Alterações em relação ao original
+- **4U.** Escucha una selección diaria basada en tu actividad. Si te gusta, puedes guardar la edición con una portada que muestra el número del día del año.
+- **Slowdown.** Escucha un álbum del día en orden, con un reproductor propio, letras cuando estén disponibles y una marca en cada pista que hayas terminado.
+- **Descubrimiento.** Vuelve a lo que escuchaste recientemente, explora álbumes y visita perfiles de artistas. Activa la sección de pódcasts en Ajustes.
+- **Reproducción en Android.** Usa el widget de inicio y los controles de reproducción en la pantalla de bloqueo y el panel rápido. Las letras sincronizadas aparecen cuando hay una fuente disponible.
+- **Listas de reproducción.** Consulta el BPM estimado y la tonalidad Camelot cuando estén disponibles. Importa listas públicas de Spotify por enlace para buscar las canciones correspondientes en YouTube Music.
 
-Modificado a partir do ytm-rs 0.4.0, em dezembro de 2026, por Juan Souza Couto: interface para celular e tablet, integração com o Android (notificação, downloads em segundo plano, login, microfone, compartilhar), correções de toque e rolagem, e a remoção dos arquivos só de computador deste repositório. O histórico do Git mostra cada mudança. O código continua sob a [GPL-3.0](LICENSE), e os avisos de autoria do original são mantidos.
+## Compilar e instalar
 
-## Recursos
+Los APK ARM64 de esta edición requieren Android 11 o posterior. Para compilar el proyecto, necesitas JDK 17, el SDK de Android con API 37, el NDK r28 o posterior, Rust y `cargo-ndk`.
 
-**Player**
-- Capa, controles grandes e a linha da letra que está sendo cantada, pintando conforme a música
-- Capas animadas nos álbuns que têm uma (ative em **Ajustes**)
-- Deslizar o mini player troca de música; tocar no título abre o álbum, e no nome, o artista
-- Salvar em playlist e compartilhar direto do player
+<a name="building-from-source"></a>
 
-**Letras**
-- Várias fontes, sincronizadas por linha ou por palavra
-- Duetos com um cantor de cada lado
-- Tradução e romanização
-
-**No Android**
-- Toca em segundo plano, com controles na notificação, na tela de bloqueio e no fone
-- Downloads continuam com o app minimizado
-- Login pela página do próprio Google
-- Reconhecimento de música pelo microfone (experimental)
-- Foto de playlist escolhida na galeria
-- Menus translúcidos, temas e vários ícones
-
-O que ainda falta ou funciona diferente está em [ANDROID_PARITY.md](ANDROID_PARITY.md).
-
-## Requisitos
-
-- Android 11 ou mais novo
-- Processador de 64 bits (arm64), como o de praticamente todo celular recente
-
-Testado em um Samsung Galaxy A55.
-
-## Instalação
-
-1. Baixe o APK mais recente em [Releases](https://github.com/americanoow/ytm-rs/releases).
-2. Abra o arquivo no celular e permita instalar apps desse aplicativo.
-3. Em aparelhos Samsung, se a instalação for recusada, desative o **Bloqueador automático** em *Ajustes › Segurança e privacidade*.
-
-### Entrar na conta
-
-Toque em **Entrar**: abre a página de login do Google, onde você digita a conta, a senha e a verificação em duas etapas. O app guarda a sessão na própria pasta privada. O Google pode recusar logins feitos dentro de um app a qualquer momento.
-
-### Se o download ou a música parar com a tela apagada
-
-Em *Ajustes do celular › Apps › ytm-rs › Bateria*, escolha **Sem restrições**.
-
-## Compilar
-
-Com JDK 17, Android SDK e NDK, Rust e `cargo-ndk`:
+Desde la raíz del repositorio, ejecuta estos comandos para preparar las bibliotecas nativas y compilar la variante de Air Frecuency.
 
 ```sh
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
-bash android/build.sh
+bash android/build.sh arm64-v8a
+(cd android && sh ./gradlew --no-daemon assembleWidgetEdition)
 ```
 
-O APK sai em `android/app/build/outputs/apk/release/app-release.apk`. Os detalhes, inclusive para Windows, estão em [android/README.md](android/README.md).
+El APK de la variante se genera en `android/app/build/outputs/apk/widgetEdition/`. Para ver la configuración del SDK, la firma y la instalación, consulta la [guía de compilación para Android](android/README.md#building).
 
-Antes de contribuir, leia [CONTRIBUTING.md](CONTRIBUTING.md). Os testes rodam no computador:
+## Servicios y privacidad
 
-```sh
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
+Air Frecuency es un proyecto comunitario independiente. YouTube Music proporciona el catálogo y la reproducción. Spotify se usa al importar listas. La disponibilidad de las funciones puede variar según el catálogo, la cuenta y los cambios de esos servicios.
 
-## Privacidade
-
-O app fala com o YouTube Music e, conforme o que você usa, com serviços de letras, tradução, capas animadas (Apple Music) e reconhecimento de música (Shazam). Veja [PRIVACY.md](PRIVACY.md).
+Las funciones de letras y las integraciones opcionales pueden consultar servicios externos. La información sobre esas integraciones se documenta en la [guía de privacidad del proyecto base](PRIVACY.md).
 
 ## Créditos
 
-- [ytm-rs](https://github.com/grapedjuice/ytm-rs), por grapedjuice: o aplicativo original, em que este port se baseia
-- Todos que contribuíram com o projeto original: [lista de colaboradores](https://github.com/grapedjuice/ytm-rs/graphs/contributors)
-- [egui](https://github.com/emilk/egui) na interface; [rodio](https://github.com/RustAudio/rodio) e Symphonia no áudio
-- Busca e biblioteca vêm da própria API web do YouTube Music
-- Os endereços de reprodução são decodificados com o [EJS](https://github.com/yt-dlp/ejs) do yt-dlp rodando em QuickJS
-- Ouvir junto (Jam) usa um pequeno servidor do projeto original, feito com [workers-rs](https://github.com/cloudflare/workers-rs)
-- O fundo animado se baseia no Kawarp, do [Better Lyrics](https://github.com/better-lyrics), e os temas foram adaptados da loja de temas dele, com crédito aos autores
-- O reconhecimento de música usa código do [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0)
-- Fontes: Inter, DM Sans, Google Sans Flex, Figtree e Instrument Sans (SIL OFL 1.1). Ícones: Lucide
+- **ytm-rs.** Proyecto original creado por grapedjuice y desarrollado junto a sus colaboradores. [Proyecto original](https://github.com/grapedjuice/ytm-rs) · [Colaboradores](https://github.com/grapedjuice/ytm-rs/graphs/contributors)
+- **Port para Android.** Juan Souza Couto (americanoow) adaptó ytm-rs a celulares y tablets e integró la reproducción y los controles de Android. [Código del port](https://github.com/americanoow/ytm-android)
+- **Air Frecuency.** Adaptación para esta edición, funciones propias e identidad (AF). [vicho66403-pixel](https://github.com/vicho66403-pixel)
+- **Interfaz y audio.** egui, rodio y Symphonia. [egui](https://github.com/emilk/egui) · [rodio](https://github.com/RustAudio/rodio) · [Symphonia](https://github.com/pdeljanov/Symphonia)
+- **Letras, fondos y temas.** Better Lyrics y sus proveedores de letras, entre ellos LRCLIB. El fondo animado deriva de Kawarp y los temas acreditan a sus autores. [Better Lyrics](https://github.com/better-lyrics) · [LRCLIB](https://lrclib.net/)
+- **Componentes y recursos.** EJS de yt-dlp, SongRec, Lucide y las tipografías Barlow Condensed, DM Sans, Figtree, Google Sans Flex, Instrument Sans e Inter. [EJS](https://github.com/yt-dlp/ejs) · [SongRec](https://github.com/marin-m/SongRec) · [Lucide](https://lucide.dev/) · [Licencias de tipografías](assets/fonts/)
 
-## Licença
+## Licencia
 
-[GPL-3.0](LICENSE), a mesma do projeto original.
+El código se distribuye bajo la licencia [GPL-3.0](LICENSE) y conserva los avisos de autoría del proyecto original. Los componentes de terceros conservan sus propias licencias. Las marcas, portadas, letras y grabaciones corresponden a sus respectivos titulares.
